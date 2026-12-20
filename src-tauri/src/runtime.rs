@@ -643,7 +643,14 @@ impl CadenceRuntime {
                                 if let Some(prev) = held_button.take() {
                                     let _ = injector.send_mouse_up(prev);
                                 }
-                                let out = execute_mouse_tick(&cfg, &target, &own, &injector, &inspector);
+                                let out = execute_mouse_tick(
+                                    &cfg,
+                                    &target,
+                                    &own,
+                                    &injector,
+                                    &inspector,
+                                    |_| {},
+                                );
                                 if out == TickOutcome::Executed {
                                     held_button = Some(cfg.button);
                                 }
@@ -677,7 +684,20 @@ impl CadenceRuntime {
                             if let Some(prev) = held_button.take() {
                                 let _ = injector.send_mouse_up(prev);
                             }
-                            execute_mouse_tick(&cfg, &target, &own, &injector, &inspector)
+                            let sig_sleep = Arc::clone(&sig_clone);
+                            execute_mouse_tick(
+                                &cfg,
+                                &target,
+                                &own,
+                                &injector,
+                                &inspector,
+                                |ms| {
+                                    let _ = sleep_hybrid_interruptible(
+                                        Duration::from_millis(ms),
+                                        &sig_sleep,
+                                    );
+                                },
+                            )
                         }
                     };
                     #[cfg(not(windows))]

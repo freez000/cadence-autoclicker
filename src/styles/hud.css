@@ -1,0 +1,138 @@
+.hud-card {
+  width: 244px;
+  height: 92px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-hud);
+  border: 1px solid #3a3a3a;
+  border-radius: var(--radius-shell);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.hud-card[data-active="true"],
+.hud-card[data-guard="true"] {
+  border-color: var(--mono-7);
+}
+
+.hud-header {
+  height: 26px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #242424;
+  gap: 6px;
+}
+
+.hud-drag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  cursor: move;
+}
+
+.hud-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--mono-4);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.hud-badge[data-state="active"] {
+  background: var(--mono-7);
+  border-color: var(--mono-7);
+  color: var(--mono-0);
+}
+
+.hud-badge[data-state="guard"] {
+  background: repeating-linear-gradient(
+    -45deg,
+    #ffffff 0px,
+    #ffffff 3px,
+    #161616 3px,
+    #161616 6px
+  );
+  border-color: var(--mono-7);
+  color: var(--mono-7);
+  text-shadow: 0 0 2px #000000;
+}
+
+.hud-mid {
+  flex: 1;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hud-modules {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hud-mod-icon {
+  color: var(--mono-4);
+}
+
+.hud-mod-icon[data-running="true"] {
+  color: var(--mono-7);
+}
+
+.hud-stats {
+  text-align: right;
+  line-height: 1.2;
+}
+
+.hud-rate {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mono-7);
+}
+
+.hud-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  color: var(--mono-5);
+}
+
+.hud-footer {
+  height: 22px;
+  padding: 0 9px;
+  border-top: 1px solid #242424;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--mono-5);
+}
+
+.hud-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

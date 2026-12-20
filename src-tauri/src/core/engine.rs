@@ -19,6 +19,7 @@ pub fn execute_mouse_tick(
     own: &OwnAppContext,
     injector: &dyn InputInjector,
     inspector: &dyn WindowInspector,
+    sleep_ms: impl FnOnce(u64),
 ) -> TickOutcome {
     let fg = inspector.foreground_window();
     let (cursor_win, fixed_win) = match cfg.position_mode {
@@ -52,11 +53,11 @@ pub fn execute_mouse_tick(
 
     let res = match cfg.click_kind {
         ClickKind::Single => injector.send_mouse_click(cfg.button),
-        ClickKind::Double => {
-            injector
-                .send_mouse_click(cfg.button)
-                .and_then(|_| injector.send_mouse_click(cfg.button))
-        }
+        ClickKind::Double => injector.send_mouse_click(cfg.button).and_then(|_| {
+            // Keep a realistic 25 ms gap so games/apps do not coalesce double clicks into one.
+            sleep_ms(25);
+            injector.send_mouse_click(cfg.button)
+        }),
         ClickKind::Hold => injector.send_mouse_down(cfg.button),
     };
 
@@ -321,8 +322,17 @@ mod tests {
             ..Default::default()
         };
 
-        let out = execute_mouse_tick(&cfg, &TargetWindowConfig::default(), &own, &inj, &insp);
+        let mut slept = 0u64;
+        let out = execute_mouse_tick(
+            &cfg,
+            &TargetWindowConfig::default(),
+            &own,
+            &inj,
+            &insp,
+            |ms| slept = ms,
+        );
         assert_eq!(out, TickOutcome::Executed);
+        assert_eq!(slept, 25);
         assert_eq!(
             *inj.events.lock().unwrap(),
             vec!["move:640,360", "click:Right", "click:Right"]
@@ -356,6 +366,7 @@ mod tests {
             &own,
             &inj,
             &insp,
+            |_| {},
         );
         assert_eq!(out, TickOutcome::GuardBlocked(GuardStatus::BlockedUipi));
     }

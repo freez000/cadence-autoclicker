@@ -1,0 +1,405 @@
+/* Pure-CSS 3D tactile keycaps and sculpted mouse rig (compositor-only transforms) */
+
+.stage-3d {
+  --anim-intensity: 1;
+  --anim-speed: 1;
+  --skirt-h: 5px;
+  --travel: calc(4.5px * var(--anim-intensity));
+  --down-ms: calc(55ms / var(--anim-speed));
+  --up-ms: calc(140ms / var(--anim-speed));
+  --ease-down: cubic-bezier(0.2, 0, 0, 1);
+  --ease-up: cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
+.stage-3d[data-anim-preset="mechanical"] {
+  --travel: calc(4.5px * var(--anim-intensity));
+  --ease-up: cubic-bezier(0.22, 1.25, 0.36, 1);
+}
+
+.stage-3d[data-anim-preset="pulse"] {
+  --travel: calc(2px * var(--anim-intensity));
+  --down-ms: calc(40ms / var(--anim-speed));
+  --up-ms: calc(160ms / var(--anim-speed));
+  --ease-up: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.stage-3d[data-anim-preset="flat"] {
+  --travel: 0px;
+  --down-ms: calc(30ms / var(--anim-speed));
+  --up-ms: calc(80ms / var(--anim-speed));
+}
+
+.stage-3d[data-anim-preset="flat"] .key-skirt,
+.stage-3d[data-anim-preset="flat"] .mouse-paddle-skirt {
+  opacity: 0.3;
+}
+
+.stage-3d[data-anim-preset="off"] *,
+.stage-3d[data-anim-preset="off"] *::before,
+.stage-3d[data-anim-preset="off"] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
+.stage-3d[data-anim-preset="off"] :is(.key-well, .mouse-paddle):is(:active, [data-pressed="true"]) :is(.key-face, .mouse-paddle-face),
+.stage-3d[data-anim-preset="flat"] :is(.key-well, .mouse-paddle):is(:active, [data-pressed="true"]) :is(.key-face, .mouse-paddle-face) {
+  transform: none !important;
+}
+
+.kbd-grid-75 {
+  display: grid;
+  grid-template-columns: repeat(64, minmax(0, 1fr));
+  gap: 5px 4px;
+  padding: 10px;
+  background: var(--mono-0);
+  border: 1px solid var(--mono-3);
+  border-radius: 8px;
+  perspective: 900px;
+}
+
+.key-well {
+  position: relative;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: var(--mono-0);
+  border-radius: var(--radius-key);
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.key-well--frow {
+  height: 25px;
+}
+
+.key-skirt {
+  position: absolute;
+  inset: var(--skirt-h) 0 0 0;
+  border-radius: var(--radius-key);
+  background: var(--mono-3);
+  border: 1px solid #1c1c1c;
+  box-shadow: inset 0 -2px 0 0 #141414;
+}
+
+.key-face {
+  position: absolute;
+  inset: 0 0 var(--skirt-h) 0;
+  display: flex;
+  padding: 2px 3px 4px 3px;
+  border-radius: var(--radius-key);
+  background: #202020;
+  border: 1px solid var(--mono-4);
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition:
+    transform var(--up-ms) var(--ease-up),
+    background-color var(--up-ms) ease-out,
+    border-color var(--up-ms) ease-out;
+}
+
+.key-crown {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 2px 4px;
+  border-radius: 3px;
+  background: var(--mono-2);
+  border: 1px solid #2a2a2a;
+  border-top-color: #383838;
+  transition: background-color var(--up-ms) ease-out, border-color var(--up-ms) ease-out;
+}
+
+.key-legend {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--mono-6);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.key-well[data-selected="true"] .key-face {
+  border-color: var(--mono-7);
+}
+
+.key-well[data-selected="true"] .key-legend {
+  color: var(--mono-7);
+}
+
+.key-led {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 3px;
+  height: 3px;
+  background: var(--mono-7);
+}
+
+.key-well:hover .key-face {
+  border-color: var(--mono-6);
+}
+
+.key-well:active .key-face,
+.key-well[data-pressed="true"] .key-face {
+  transform: translate3d(0, var(--travel), 0) scale(0.992);
+  background: var(--mono-7);
+  border-color: var(--mono-7);
+  transition:
+    transform var(--down-ms) var(--ease-down),
+    background-color var(--down-ms) linear;
+}
+
+.key-well:active .key-crown,
+.key-well[data-pressed="true"] .key-crown {
+  background: var(--mono-7);
+  border-color: var(--mono-7);
+}
+
+.key-well:active .key-legend,
+.key-well[data-pressed="true"] .key-legend {
+  color: var(--mono-0);
+}
+
+.key-well:active .key-led,
+.key-well[data-pressed="true"] .key-led {
+  background: var(--mono-0);
+}
+
+.stage-3d[data-anim-preset="pulse"] .key-well::after,
+.stage-3d[data-anim-preset="pulse"] .mouse-paddle::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid var(--mono-7);
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(1);
+}
+
+.stage-3d[data-anim-preset="pulse"] [data-pressed="true"]::after,
+.stage-3d[data-anim-preset="pulse"] .key-well:active::after,
+.stage-3d[data-anim-preset="pulse"] .mouse-paddle:active::after {
+  animation: mono-pulse-ring calc(240ms / var(--anim-speed)) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes mono-pulse-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.14);
+  }
+}
+
+/* Sculpted 3D Mouse Rig */
+.mouse-rig {
+  position: relative;
+  width: 184px;
+  height: 274px;
+  margin: 8px auto;
+  perspective: 800px;
+}
+
+.mouse-rig--mini {
+  width: 78px;
+  height: 112px;
+  margin: 0;
+}
+
+.mouse-base-plinth {
+  position: absolute;
+  inset: 10px 2px -6px 2px;
+  border-radius: 82px 82px 92px 92px / 92px 92px 110px 110px;
+  background: #0f0f0f;
+  border: 1px solid var(--mono-3);
+  transform: rotateX(12deg);
+}
+
+.mouse-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: 82px 82px 92px 92px / 92px 92px 110px 110px;
+  background: var(--mono-1);
+  border: 1px solid var(--mono-4);
+  transform: rotateX(12deg);
+  overflow: hidden;
+}
+
+.mouse-rig--mini .mouse-shell {
+  padding: 4px;
+}
+
+.mouse-paddles {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 28px 1fr;
+  gap: 5px;
+  height: 124px;
+}
+
+.mouse-rig--mini .mouse-paddles {
+  grid-template-columns: 1fr 12px 1fr;
+  gap: 3px;
+  height: 52px;
+}
+
+.mouse-paddle {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: var(--mono-0);
+  cursor: pointer;
+}
+
+.mouse-paddle--left {
+  border-radius: 74px 6px 4px 4px / 84px 6px 4px 4px;
+}
+
+.mouse-paddle--right {
+  border-radius: 6px 74px 4px 4px / 6px 84px 4px 4px;
+}
+
+.mouse-paddle-skirt {
+  position: absolute;
+  inset: 6px 0 0 0;
+  border-radius: inherit;
+  background: var(--mono-3);
+}
+
+.mouse-paddle-face {
+  position: absolute;
+  inset: 0 0 6px 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 12px;
+  border-radius: inherit;
+  background: var(--mono-2);
+  border: 1px solid var(--mono-4);
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  transition: transform var(--up-ms) var(--ease-up), background-color var(--up-ms) ease-out;
+}
+
+.mouse-stamp {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--mono-5);
+}
+
+.mouse-rig--mini .mouse-stamp {
+  display: none;
+}
+
+.mouse-paddle[data-selected="true"] .mouse-paddle-face {
+  border-color: var(--mono-7);
+}
+
+.mouse-paddle[data-selected="true"] .mouse-stamp {
+  color: var(--mono-7);
+}
+
+.mouse-paddle:active .mouse-paddle-face,
+.mouse-paddle[data-pressed="true"] .mouse-paddle-face {
+  transform: translate3d(0, var(--travel), 0) scale(0.992);
+  background: var(--mono-7);
+  border-color: var(--mono-7);
+  transition: transform var(--down-ms) var(--ease-down), background-color var(--down-ms) linear;
+}
+
+.mouse-paddle:active .mouse-stamp,
+.mouse-paddle[data-pressed="true"] .mouse-stamp {
+  color: var(--mono-0);
+}
+
+.mouse-paddle--middle {
+  align-self: center;
+  height: 64px;
+  border-radius: 12px;
+}
+
+.mouse-rig--mini .mouse-paddle--middle {
+  height: 28px;
+}
+
+.mouse-wheel-well {
+  position: absolute;
+  inset: 0;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--mono-0);
+  border: 1px solid var(--mono-3);
+}
+
+.mouse-wheel-knurl {
+  inset: 3px 3px 7px 3px;
+  border-radius: 8px;
+  padding: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    #2e2e2e 0px,
+    #2e2e2e 3px,
+    #141414 3px,
+    #141414 6px
+  );
+}
+
+.mouse-paddle--middle:is(:active, [data-pressed="true"]) .mouse-wheel-knurl {
+  background: repeating-linear-gradient(
+    to bottom,
+    #ffffff 0px,
+    #ffffff 3px,
+    #bfbfbf 3px,
+    #bfbfbf 6px
+  );
+}
+
+.mouse-palm {
+  flex: 1;
+  margin-top: 6px;
+  border-top: 1px solid var(--mono-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mouse-palm-emblem {
+  width: 24px;
+  height: 3px;
+  background: var(--mono-3);
+  transition: background-color 150ms ease;
+}
+
+.mouse-palm-emblem[data-running="true"] {
+  background: var(--mono-7);
+}
+
+/* Mini preview grid in Macro / Settings */
+.mini-key-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.mini-key-row .key-well {
+  width: 44px;
+  height: 40px;
+}
+.mini-key-row .key-well--wide {
+  width: 82px;
+}

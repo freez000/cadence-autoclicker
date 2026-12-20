@@ -1,0 +1,81 @@
+:root {
+  --mono-0: #000000;
+  --mono-1: #0d0d0d;
+  --mono-2: #161616;
+  --mono-3: #262626;
+  --mono-4: #454545;
+  --mono-5: #858585;
+  --mono-6: #d8d8d8;
+  --mono-7: #ffffff;
+
+  --bg-well: var(--mono-0);
+  --bg-chassis: var(--mono-1);
+  --bg-surface: var(--mono-2);
+  --bg-hover: #1f1f1f;
+  --border-subtle: var(--mono-3);
+  --border-strong: var(--mono-4);
+  --text-muted: var(--mono-5);
+  --text-primary: var(--mono-6);
+  --ink-peak: var(--mono-7);
+
+  --bg-hud: rgba(10, 10, 10, 0.94);
+  --scrim-modal: rgba(0, 0, 0, 0.76);
+
+  --radius-grid: 0px;
+  --radius-ctrl: 4px;
+  --radius-key: 6px;
+  --radius-shell: 8px;
+
+  --font-sans: "IBM Plex Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-chassis);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+html.hud-window,
+html.hud-window body,
+html.hud-window #root {
+  background: transparent !important;
+}
+
+.tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 1px solid var(--mono-7);
+  outline-offset: 1px;
+}

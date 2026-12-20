@@ -1,9 +1,175 @@
+pub mod commands;
 pub mod core;
 pub mod models;
+pub mod platform;
+pub mod runtime;
+
+use std::sync::Arc;
+
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+
+use crate::core::storage::ProfileStorage;
+use crate::models::ModuleKind;
+use crate::runtime::CadenceRuntime;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("error while running cadence application");
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let config_path = config_dir.join("profiles.json");
+
+            let rt = CadenceRuntime::new(app.handle().clone(), config_path);
+
+            // Register both main and hud root HWNDs for WebView2-safe anti-self-click protection.
+            #[cfg(windows)]
+            {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    if let Some(h) = crate::platform::hud_win32::extract_hwnd(&main_win) {
+                        rt.register_own_hwnd(h);
+                    }
+                }
+                if let Some(hud_win) = app.get_webview_window("hud") {
+                    crate::platform::hud_win32::apply_hud_exstyles(&hud_win);
+                    if let Some(h) = crate::platform::hud_win32::extract_hwnd(&hud_win) {
+                        rt.register_own_hwnd(h);
+                    }
+                }
+            }
+
+            // Build System Tray icon & context menu (zero emojis).
+            let toggle_item =
+                MenuItemBuilder::with_id("toggle_mouse", "Start / Stop Mouse").build(app)?;
+            let stop_all_item = MenuItemBuilder::with_id("stop_all", "Panic Stop All").build(app)?;
+            let show_item = MenuItemBuilder::with_id("show_main", "Open Cadence").build(app)?;
+            let hud_item = MenuItemBuilder::with_id("toggle_hud", "Toggle Floating HUD").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+
+            let menu = MenuBuilder::new(app)
+                .item(&toggle_item)
+                .item(&stop_all_item)
+                .separator()
+                .item(&show_item)
+                .item(&hud_item)
+                .separator()
+                .item(&quit_item)
+                .build()?;
+
+            let icon = app
+                .default_window_icon()
+                .cloned()
+                .ok_or("missing default window icon")?;
+
+            let _tray = TrayIconBuilder::with_id("main-tray")
+                .icon(icon)
+                .tooltip("Cadence - Idle")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    let rt = app.state::<Arc<CadenceRuntime>>();
+                    match event.id().as_ref() {
+                        "quit" => {
+                            rt.shutdown();
+                            app.exit(0);
+                        }
+                        "show_main" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.unminimize();
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "toggle_mouse" => {
+                            let _ = rt.inner().toggle_module(ModuleKind::Mouse);
+                        }
+                        "stop_all" => {
+                            rt.stop_all();
+                        }
+                        "toggle_hud" => {
+                            let updated = {
+                                let mut s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
+                                s.ui.hud.visible = !s.ui.hud.visible;
+                                s.clone()
+                            };
+                            let _ = ProfileStorage::save_atomic(&rt.config_path, &updated);
+                            rt.apply_hud(&updated.ui.hud);
+                            let _ = app.emit("cadence:store-updated", &updated);
+                        }
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+
+            rt.apply_window_settings();
+            app.manage(rt);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let minimize_to_tray = window
+                        .app_handle()
+                        .try_state::<Arc<CadenceRuntime>>()
+                        .map(|rt| {
+                            rt.store
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .ui
+                                .minimize_to_tray
+                        })
+                        .unwrap_or(false);
+                    if minimize_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::save_store,
+            commands::toggle_module,
+            commands::stop_all,
+            commands::test_pulse,
+            commands::start_capture,
+            commands::cancel_capture,
+            commands::start_macro_recording,
+            commands::stop_macro_recording,
+            commands::list_open_windows,
+            commands::apply_hud_settings,
+            commands::save_hud_position,
+            commands::set_always_on_top,
+            commands::export_profile,
+            commands::import_profile,
+            commands::get_app_version,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building cadence application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(rt) = app_handle.try_state::<Arc<CadenceRuntime>>() {
+                rt.shutdown();
+            }
+        }
+    });
 }

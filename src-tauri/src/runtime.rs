@@ -11,20 +11,20 @@ use crate::core::engine::{
     execute_keyboard_tick, execute_macro_step, execute_mouse_tick, TickOutcome,
 };
 use crate::core::limits::LimitTracker;
-use crate::core::macro_recorder::MacroRecorder;
+use crate::core::macro_recorder::{compact_recorded_steps, MacroRecorder};
 use crate::core::safety::{OwnAppContext, SafetyPolicy};
 use crate::core::storage::ProfileStorage;
 use crate::core::timing::{
     compute_jittered_interval_ms, effective_interval_ms, vk_to_label, XorShift64Rng,
 };
-use crate::core::traits::{InputInjector, WindowInspector};
+use crate::core::traits::{BackgroundHoldHandle, InputInjector, WindowInspector};
 use crate::core::trigger::{
     ModuleRunningFlags, RawInputEvent, TriggerAction, TriggerBindings, TriggerStateMachine,
 };
 use crate::models::{
-    AppConfigStore, CaptureRequest, GuardStatus, HotkeyBinding, HudConfig, InputPulse,
-    KeyPressMode, MacroRepeatMode, MacroStep, ModuleKind, MouseButtonKind, PositionMode,
-    TelemetrySnapshot,
+    AppConfigStore, CaptureRequest, FixedClickMode, GuardStatus, HotkeyBinding, HudConfig,
+    InputPulse, KeyPressMode, MacroRepeatMode, MacroStep, ModuleKind, MouseButtonKind,
+    PositionMode, TelemetrySnapshot,
 };
 
 #[cfg(windows)]
@@ -200,9 +200,12 @@ impl CadenceRuntime {
     fn current_bindings(&self) -> TriggerBindings {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let p = store.active_profile();
+        let mouse_bg_fixed = matches!(p.mouse.position_mode, PositionMode::Fixed { .. })
+            && p.mouse.fixed_click_mode == FixedClickMode::Background;
         TriggerBindings {
             mouse_hotkey: p.mouse.hotkey.clone(),
             mouse_mode: p.mouse.trigger_mode,
+            mouse_allow_self_focus: mouse_bg_fixed,
             keyboard_hotkey: p.keyboard.hotkey.clone(),
             keyboard_mode: p.keyboard.trigger_mode,
             macro_play_hotkey: p.macro_config.play_hotkey.clone(),
@@ -210,6 +213,13 @@ impl CadenceRuntime {
             macro_mode: p.macro_config.trigger_mode,
             panic_hotkey: store.ui.panic_hotkey.clone(),
         }
+    }
+
+    fn is_mouse_background_fixed(&self) -> bool {
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let m = &store.active_profile().mouse;
+        matches!(m.position_mode, PositionMode::Fixed { .. })
+            && m.fixed_click_mode == FixedClickMode::Background
     }
 
     fn running_flags(&self) -> ModuleRunningFlags {
@@ -424,9 +434,16 @@ impl CadenceRuntime {
                                 }
 
                                 let own_focused = rt.is_own_focused();
-                                if own_focused && any_running {
+                                let any_fg_running = rt
+                                    .counters
+                                    .keyboard_running
+                                    .load(Ordering::Relaxed)
+                                    || rt.counters.macro_running.load(Ordering::Relaxed)
+                                    || (rt.counters.mouse_running.load(Ordering::Relaxed)
+                                        && !rt.is_mouse_background_fixed());
+                                if own_focused && any_fg_running {
                                     rt.set_guard(GuardStatus::OwnAppFocused);
-                                } else if !own_focused {
+                                } else if !own_focused || !any_fg_running {
                                     let cur = *rt.guard.lock().unwrap_or_else(|p| p.into_inner());
                                     if cur == GuardStatus::OwnAppFocused {
                                         rt.set_guard(GuardStatus::Clear);
@@ -500,8 +517,8 @@ impl CadenceRuntime {
             }
         }
 
-        // Feed macro recorder first if recording (ignoring the record hotkey itself).
-        if running.macro_rec {
+        // Feed macro recorder first if recording (ignoring record hotkey and clicks inside Cadence itself).
+        if running.macro_rec && !own_focused {
             let ignore_vk = bindings.macro_record_hotkey.as_ref().map(|h| h.vk);
             let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
             rec.record(&event, self.now_ms(), ignore_vk);
@@ -646,12 +663,13 @@ impl CadenceRuntime {
         self.counters.macro_recording.store(false, Ordering::Release);
         let steps = {
             let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
-            rec.stop()
+            compact_recorded_steps(rec.stop())
         };
         if !steps.is_empty() {
             let updated_store = {
                 let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
                 let active_id = store.active_profile().macro_config.active_macro_id.clone();
+                let append = store.active_profile().macro_config.record_append;
                 if let Some(script) = store
                     .active_profile_mut()
                     .macro_config
@@ -659,7 +677,18 @@ impl CadenceRuntime {
                     .iter_mut()
                     .find(|m| m.id == active_id)
                 {
-                    script.steps = steps.clone();
+                    if append {
+                        let base = script.steps.len() + 1;
+                        let now_tag = self.now_ms();
+                        let appended: Vec<MacroStep> = steps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| retag_step_id(s, format!("rec-{}-{}", now_tag, base + i)))
+                            .collect();
+                        script.steps.extend(appended);
+                    } else {
+                        script.steps = steps.clone();
+                    }
                 }
                 store.clone()
             };
@@ -788,7 +817,8 @@ impl CadenceRuntime {
                     s.active_profile().mouse.stop_condition
                 };
                 let mut limits = LimitTracker::new(initial_stop, start_ms);
-                let mut held_button: Option<MouseButtonKind> = None;
+                #[cfg(windows)]
+                let mut held_mouse: Option<HeldMouse> = None;
 
                 while !*sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
                     let (cfg, target, own) = {
@@ -804,23 +834,93 @@ impl CadenceRuntime {
 
                     #[cfg(windows)]
                     let outcome = {
+                        let use_bg_hold = matches!(cfg.position_mode, PositionMode::Fixed { .. })
+                            && cfg.fixed_click_mode == FixedClickMode::Background;
                         if cfg.click_kind == crate::models::ClickKind::Hold {
-                            if held_button != Some(cfg.button) {
-                                if let Some(prev) = held_button.take() {
-                                    let _ = injector.send_mouse_up(prev);
+                            let same_held = match &held_mouse {
+                                Some(HeldMouse::Background(h)) => {
+                                    use_bg_hold && h.button == cfg.button
                                 }
-                                let out = execute_mouse_tick(
-                                    &cfg,
-                                    &target,
-                                    &own,
-                                    &injector,
-                                    &inspector,
-                                    |_| {},
-                                );
-                                if out == TickOutcome::Executed {
-                                    held_button = Some(cfg.button);
+                                Some(HeldMouse::SendInput(b)) => !use_bg_hold && *b == cfg.button,
+                                None => false,
+                            };
+                            if !same_held {
+                                release_held_mouse(&injector, held_mouse.take());
+                                if use_bg_hold {
+                                    if let PositionMode::Fixed { x, y } = cfg.position_mode {
+                                        let target_root =
+                                            if target.enabled { target.hwnd } else { None };
+                                        let dest = target_root
+                                            .and_then(|h| inspector.window_info(h))
+                                            .or_else(|| inspector.window_at_point(x, y));
+                                        match SafetyPolicy::check_background_mouse_action(
+                                            dest.as_ref(),
+                                            &target,
+                                            &own,
+                                        ) {
+                                            Ok(()) => {
+                                                match injector.post_background_mouse_down(
+                                                    target_root,
+                                                    x,
+                                                    y,
+                                                    cfg.button,
+                                                ) {
+                                                    Ok(handle) => {
+                                                        held_mouse =
+                                                            Some(HeldMouse::Background(handle));
+                                                        TickOutcome::Executed
+                                                    }
+                                                    Err(
+                                                        crate::core::traits::InputError::TargetNotFound,
+                                                    ) => TickOutcome::GuardBlocked(
+                                                        GuardStatus::TargetWindowLost,
+                                                    ),
+                                                    Err(_) => TickOutcome::GuardBlocked(
+                                                        GuardStatus::BlockedUipi,
+                                                    ),
+                                                }
+                                            }
+                                            Err(g) => TickOutcome::GuardBlocked(g),
+                                        }
+                                    } else {
+                                        TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost)
+                                    }
+                                } else {
+                                    let out = execute_mouse_tick(
+                                        &cfg,
+                                        &target,
+                                        &own,
+                                        &injector,
+                                        &inspector,
+                                        |_| {},
+                                    );
+                                    if out == TickOutcome::Executed {
+                                        held_mouse = Some(HeldMouse::SendInput(cfg.button));
+                                    }
+                                    out
                                 }
-                                out
+                            } else if use_bg_hold {
+                                if let PositionMode::Fixed { x, y } = cfg.position_mode {
+                                    let target_root =
+                                        if target.enabled { target.hwnd } else { None };
+                                    let dest = target_root
+                                        .and_then(|h| inspector.window_info(h))
+                                        .or_else(|| inspector.window_at_point(x, y));
+                                    match SafetyPolicy::check_background_mouse_action(
+                                        dest.as_ref(),
+                                        &target,
+                                        &own,
+                                    ) {
+                                        Ok(()) => TickOutcome::Executed,
+                                        Err(g) => {
+                                            release_held_mouse(&injector, held_mouse.take());
+                                            TickOutcome::GuardBlocked(g)
+                                        }
+                                    }
+                                } else {
+                                    release_held_mouse(&injector, held_mouse.take());
+                                    TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost)
+                                }
                             } else {
                                 let fg = inspector.foreground_window();
                                 let cw = match cfg.position_mode {
@@ -838,17 +938,13 @@ impl CadenceRuntime {
                                 ) {
                                     Ok(()) => TickOutcome::Executed,
                                     Err(g) => {
-                                        if let Some(prev) = held_button.take() {
-                                            let _ = injector.send_mouse_up(prev);
-                                        }
+                                        release_held_mouse(&injector, held_mouse.take());
                                         TickOutcome::GuardBlocked(g)
                                     }
                                 }
                             }
                         } else {
-                            if let Some(prev) = held_button.take() {
-                                let _ = injector.send_mouse_up(prev);
-                            }
+                            release_held_mouse(&injector, held_mouse.take());
                             let sig_sleep = Arc::clone(&sig_clone);
                             execute_mouse_tick(
                                 &cfg,
@@ -914,9 +1010,7 @@ impl CadenceRuntime {
                 }
 
                 #[cfg(windows)]
-                if let Some(prev) = held_button {
-                    let _ = injector.send_mouse_up(prev);
-                }
+                release_held_mouse(&injector, held_mouse.take());
 
                 rt.counters.mouse_running.store(false, Ordering::Release);
                 rt.emit_telemetry(true);
@@ -1125,6 +1219,7 @@ impl CadenceRuntime {
                 }
 
                 let mut cycle: u32 = 0;
+                let mut macro_rng = XorShift64Rng::new(rt.now_ms().wrapping_add(0xCAFE_BABE));
                 'outer: loop {
                     if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
                         break;
@@ -1133,11 +1228,16 @@ impl CadenceRuntime {
                         if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
                             break 'outer;
                         }
+                        if !step.is_enabled() {
+                            continue;
+                        }
                         *rt.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = Some(idx);
 
                         #[cfg(windows)]
                         let out = {
                             let sig_sleep = Arc::clone(&sig_clone);
+                            let jitter_on = script.jitter_enabled;
+                            let jitter_ms = script.jitter_ms;
                             execute_macro_step(
                                 step,
                                 script.speed_multiplier,
@@ -1146,8 +1246,14 @@ impl CadenceRuntime {
                                 &injector,
                                 &inspector,
                                 |ms| {
+                                    let wait = compute_jittered_interval_ms(
+                                        ms,
+                                        jitter_on,
+                                        jitter_ms,
+                                        &mut macro_rng,
+                                    );
                                     let _ = sleep_hybrid_interruptible(
-                                        Duration::from_millis(ms),
+                                        Duration::from_millis(wait),
                                         &sig_sleep,
                                     );
                                 },
@@ -1367,4 +1473,35 @@ impl CadenceRuntime {
         }
         None
     }
+}
+
+enum HeldMouse {
+    SendInput(MouseButtonKind),
+    Background(BackgroundHoldHandle),
+}
+
+#[cfg(windows)]
+fn release_held_mouse(injector: &Win32InputInjector, held: Option<HeldMouse>) {
+    match held {
+        Some(HeldMouse::SendInput(btn)) => {
+            let _ = injector.send_mouse_up(btn);
+        }
+        Some(HeldMouse::Background(handle)) => {
+            let _ = injector.post_background_mouse_up(handle);
+        }
+        None => {}
+    }
+}
+
+fn retag_step_id(step: &MacroStep, new_id: String) -> MacroStep {
+    let mut s = step.clone();
+    match &mut s {
+        MacroStep::MouseClick { id, .. }
+        | MacroStep::MouseMove { id, .. }
+        | MacroStep::KeyTap { id, .. }
+        | MacroStep::KeyDown { id, .. }
+        | MacroStep::KeyUp { id, .. }
+        | MacroStep::Delay { id, .. } => *id = new_id,
+    }
+    s
 }

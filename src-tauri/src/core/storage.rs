@@ -174,19 +174,24 @@ mod tests {
         assert_eq!(store.profiles[0].mouse.cps, 12.0);
         assert_eq!(store.profiles[0].keyboard.kps, 8.0);
         assert_eq!(store.profiles[0].macro_config.macros[0].speed_multiplier, 0.1);
-        assert_eq!(store.ui.language, "fr");
+        assert_eq!(store.ui.language, "en");
         assert_eq!(store.ui.anim_speed, 1.0);
     }
 
     #[test]
-    fn v01_defaults_and_backward_compat_deserialize() {
+    fn v03_defaults_and_backward_compat_deserialize() {
         let d = AppConfigStore::default();
-        assert!(!d.ui.show_3d_mouse, "3D mouse must default OFF");
+        assert!(d.ui.show_3d_mouse, "3D mouse must default ON in v0.3.0");
         assert!(d.ui.show_3d_keyboard, "3D keyboard must default ON");
         assert!(d.ui.live_gui_preview, "live GUI preview must default ON");
+        assert_eq!(d.ui.language, "en", "default language must be English in v0.3.0");
         assert!(d.profiles[0].mouse.show_fixed_reticle, "fixed reticle must default ON");
+        assert_eq!(
+            d.profiles[0].mouse.fixed_click_mode,
+            crate::models::FixedClickMode::Background
+        );
 
-        // Ensure v0.1.0 profiles.json without the new fields deserializes cleanly.
+        // Ensure v0.1/v0.2 profiles.json without the new fields deserializes cleanly.
         let v01_json = serde_json::json!({
             "version": 1,
             "active_profile_id": "default",
@@ -200,7 +205,23 @@ mod tests {
                     "stop_condition": { "kind": "unlimited" }, "hotkey": null
                 },
                 "keyboard": d.profiles[0].keyboard,
-                "macro_config": d.profiles[0].macro_config,
+                "macro_config": {
+                    "active_macro_id": "macro-1",
+                    "macros": [{
+                        "id": "macro-1",
+                        "name": "Seq",
+                        "steps": [
+                            { "type": "key_tap", "id": "s1", "vk": 69, "label": "E", "dwell_ms": 25 }
+                        ],
+                        "repeat_mode": { "mode": "once" },
+                        "speed_multiplier": 1.0
+                    }],
+                    "record_delays": true,
+                    "record_mouse_moves": false,
+                    "play_hotkey": null,
+                    "record_hotkey": null,
+                    "trigger_mode": "toggle"
+                },
                 "target_window": d.profiles[0].target_window
             }],
             "ui": {
@@ -211,8 +232,18 @@ mod tests {
         });
         let loaded: AppConfigStore = serde_json::from_value(v01_json).expect("v0.1 compat");
         assert!(loaded.ui.show_3d_keyboard);
-        assert!(!loaded.ui.show_3d_mouse);
+        assert!(loaded.ui.show_3d_mouse);
         assert!(loaded.ui.live_gui_preview);
         assert!(loaded.profiles[0].mouse.show_fixed_reticle);
+        assert_eq!(
+            loaded.profiles[0].mouse.fixed_click_mode,
+            crate::models::FixedClickMode::Background
+        );
+        let s0 = &loaded.profiles[0].macro_config.macros[0].steps[0];
+        assert!(s0.is_enabled());
+        assert_eq!(s0.repeat_count(), 1);
+        assert_eq!(s0.delay_after(), 0);
+        assert_eq!(loaded.profiles[0].macro_config.record_countdown_secs, 0);
+        assert!(!loaded.profiles[0].macro_config.record_append);
     }
 }

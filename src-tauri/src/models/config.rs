@@ -25,6 +25,15 @@ pub enum PositionMode {
     Fixed { x: i32, y: i32 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FixedClickMode {
+    #[default]
+    Background,
+    SnapReturn,
+    Standard,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerMode {
@@ -103,6 +112,8 @@ pub struct MouseConfig {
     pub jitter_enabled: bool,
     pub jitter_ms: u64,
     pub position_mode: PositionMode,
+    #[serde(default)]
+    pub fixed_click_mode: FixedClickMode,
     #[serde(default = "default_true")]
     pub show_fixed_reticle: bool,
     pub trigger_mode: TriggerMode,
@@ -121,6 +132,7 @@ impl Default for MouseConfig {
             jitter_enabled: false,
             jitter_ms: 8,
             position_mode: PositionMode::FollowCursor,
+            fixed_click_mode: FixedClickMode::Background,
             show_fixed_reticle: true,
             trigger_mode: TriggerMode::Toggle,
             stop_condition: StopCondition::Unlimited,
@@ -284,7 +296,7 @@ pub struct UiSettings {
     pub anim_speed: f64,
     #[serde(default = "default_true")]
     pub show_3d_keyboard: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub show_3d_mouse: bool,
     #[serde(default = "default_true")]
     pub live_gui_preview: bool,
@@ -302,11 +314,11 @@ impl Default for UiSettings {
             anim_intensity: 1.0,
             anim_speed: 1.0,
             show_3d_keyboard: true,
-            show_3d_mouse: false,
+            show_3d_mouse: true,
             live_gui_preview: true,
             always_on_top: false,
             minimize_to_tray: true,
-            language: "fr".to_string(),
+            language: "en".to_string(),
             hud: HudConfig::default(),
             panic_hotkey: Some(HotkeyBinding::key(0x7B, "F12")), // VK_F12
         }
@@ -324,7 +336,7 @@ impl UiSettings {
         self.anim_intensity = self.anim_intensity.clamp(0.0, 1.5);
         self.anim_speed = self.anim_speed.clamp(0.5, 2.0);
         if self.language != "fr" && self.language != "en" {
-            self.language = "fr".to_string();
+            self.language = "en".to_string();
         }
     }
 }

@@ -52,6 +52,7 @@ pub enum TriggerAction {
 pub struct TriggerBindings {
     pub mouse_hotkey: Option<HotkeyBinding>,
     pub mouse_mode: TriggerMode,
+    pub mouse_allow_self_focus: bool,
     pub keyboard_hotkey: Option<HotkeyBinding>,
     pub keyboard_mode: TriggerMode,
     pub macro_play_hotkey: Option<HotkeyBinding>,
@@ -65,6 +66,7 @@ impl Default for TriggerBindings {
         Self {
             mouse_hotkey: Some(HotkeyBinding::key(0x75, "F6")),
             mouse_mode: TriggerMode::Toggle,
+            mouse_allow_self_focus: false,
             keyboard_hotkey: Some(HotkeyBinding::key(0x76, "F7")),
             keyboard_mode: TriggerMode::Toggle,
             macro_play_hotkey: Some(HotkeyBinding::key(0x77, "F8")),
@@ -202,7 +204,7 @@ impl TriggerStateMachine {
                     }
                 }
 
-                // 4. Module hotkeys
+                // 5. Module hotkeys
                 self.check_module_down(
                     ModuleKind::Mouse,
                     bindings.mouse_hotkey.as_ref(),
@@ -213,7 +215,7 @@ impl TriggerStateMachine {
                     *alt,
                     *shift,
                     false,
-                    own_app_focused,
+                    own_app_focused && !bindings.mouse_allow_self_focus,
                 )
                 .or_else(|| {
                     self.check_module_down(
@@ -314,7 +316,7 @@ impl TriggerStateMachine {
                     false,
                     false,
                     true,
-                    own_app_focused,
+                    own_app_focused && !bindings.mouse_allow_self_focus,
                 )
                 .or_else(|| {
                     self.check_module_down(
@@ -712,5 +714,23 @@ mod tests {
             true,
         );
         assert_eq!(action, TriggerAction::StopAll);
+    }
+
+    #[test]
+    fn mouse_allow_self_focus_permits_background_start_only_for_mouse() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings {
+            mouse_allow_self_focus: true,
+            ..Default::default()
+        };
+        let idle = ModuleRunningFlags::default();
+        assert_eq!(
+            sm.process_event(&kd(0x75), &bindings, &idle, true),
+            TriggerAction::Start(ModuleKind::Mouse)
+        );
+        assert_eq!(
+            sm.process_event(&kd(0x76), &bindings, &idle, true),
+            TriggerAction::BlockedSelfFocus
+        );
     }
 }

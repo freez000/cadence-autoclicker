@@ -77,6 +77,14 @@ pub fn normalize_virtual_desktop(
     (nx.clamp(0, 65535) as i32, ny.clamp(0, 65535) as i32)
 }
 
+/// Packs signed client-area coordinates into a Win32 mouse `LPARAM` (`MAKELPARAM`).
+/// Clamps to `i16::MIN..=i16::MAX` and masks to `u16` so negative coordinates never sign-extend.
+pub fn pack_client_lparam(cx: i32, cy: i32) -> isize {
+    let x = cx.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as usize;
+    let y = cy.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as usize;
+    ((y << 16) | x) as isize
+}
+
 /// Returns true for Windows extended virtual keys that require `KEYEVENTF_EXTENDEDKEY`.
 pub fn is_extended_vk(vk: u16) -> bool {
     matches!(
@@ -215,5 +223,16 @@ mod tests {
         assert_eq!(vk_to_label(0x75), "F6");
         assert_eq!(vk_to_label(0x20), "SPACE");
         assert_eq!(vk_to_label(0x05), "M4");
+    }
+
+    #[test]
+    fn pack_client_lparam_handles_positive_negative_and_extremes() {
+        assert_eq!(pack_client_lparam(10, 20), (20 << 16) | 10);
+        let neg = pack_client_lparam(-5, -10) as u32;
+        assert_eq!((neg & 0xFFFF) as u16 as i16, -5);
+        assert_eq!((neg >> 16) as u16 as i16, -10);
+        let clamped = pack_client_lparam(100_000, -100_000) as u32;
+        assert_eq!((clamped & 0xFFFF) as u16 as i16, i16::MAX);
+        assert_eq!((clamped >> 16) as u16 as i16, i16::MIN);
     }
 }

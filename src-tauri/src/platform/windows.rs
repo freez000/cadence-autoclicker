@@ -198,6 +198,14 @@ impl WindowInspector for Win32WindowInspector {
         self.resolve_root_info(hwnd)
     }
 
+    fn window_info(&self, hwnd: isize) -> Option<WindowInfo> {
+        let h = HWND(hwnd as usize as *mut c_void);
+        if h.0.is_null() {
+            return None;
+        }
+        self.resolve_root_info(h)
+    }
+
     fn cursor_position(&self) -> Option<(i32, i32)> {
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_ok() {

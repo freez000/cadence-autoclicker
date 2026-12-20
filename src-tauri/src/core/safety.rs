@@ -147,6 +147,32 @@ impl SafetyPolicy {
         }
         Self::check_target_focus(fg, target)
     }
+
+    /// Background fixed-point clicking does NOT move the physical cursor or steal focus.
+    /// It may fire even while Cadence or another app is focused, as long as the destination
+    /// window itself is not Cadence (catching WebView2 subprocesses via GA_ROOT) and any
+    /// locked target window still exists and is not minimized.
+    pub fn check_background_mouse_action(
+        dest_win: Option<&WindowInfo>,
+        target: &TargetWindowConfig,
+        own: &OwnAppContext,
+    ) -> Result<(), GuardStatus> {
+        let Some(dw) = dest_win else {
+            return Err(GuardStatus::TargetWindowLost);
+        };
+        if Self::is_own_window(dw, own) {
+            return Err(GuardStatus::FixedPointOverGui);
+        }
+        if target.enabled {
+            if !Self::matches_target(dw, target) {
+                return Err(GuardStatus::TargetWindowLost);
+            }
+            if dw.is_minimized {
+                return Err(GuardStatus::TargetWindowMinimized);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -273,5 +299,51 @@ mod tests {
         own.remove_hwnd("hud");
         assert!(!own.own_hwnds.contains(&1002));
         assert!(own.own_hwnds.contains(&1001));
+    }
+
+    #[test]
+    fn background_mouse_allows_non_own_dest_even_when_own_focused() {
+        let own = own_ctx();
+        let game = win(2000, 7777, "game.exe", "Game");
+        let gui_hit = win(1001, 9999, "msedgewebview2.exe", "Cadence");
+
+        assert_eq!(
+            SafetyPolicy::check_background_mouse_action(
+                Some(&game),
+                &TargetWindowConfig::default(),
+                &own
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            SafetyPolicy::check_background_mouse_action(
+                Some(&gui_hit),
+                &TargetWindowConfig::default(),
+                &own
+            ),
+            Err(GuardStatus::FixedPointOverGui)
+        );
+        assert_eq!(
+            SafetyPolicy::check_background_mouse_action(
+                None,
+                &TargetWindowConfig::default(),
+                &own
+            ),
+            Err(GuardStatus::TargetWindowLost)
+        );
+
+        let target = TargetWindowConfig {
+            enabled: true,
+            hwnd: Some(2000),
+            process_name: Some("game.exe".to_string()),
+            title_contains: None,
+            pause_on_focus_loss: true,
+        };
+        let mut min_game = game.clone();
+        min_game.is_minimized = true;
+        assert_eq!(
+            SafetyPolicy::check_background_mouse_action(Some(&min_game), &target, &own),
+            Err(GuardStatus::TargetWindowMinimized)
+        );
     }
 }

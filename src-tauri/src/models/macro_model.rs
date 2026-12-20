@@ -2,6 +2,18 @@ use serde::{Deserialize, Serialize};
 
 use super::config::{ClickKind, HotkeyBinding, MouseButtonKind, TriggerMode};
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> u32 {
+    1
+}
+
+fn default_gap_ms() -> u64 {
+    60
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MacroStep {
@@ -11,11 +23,21 @@ pub enum MacroStep {
         click_kind: ClickKind,
         x: Option<i32>,
         y: Option<i32>,
+        #[serde(default = "default_one")]
+        repeat: u32,
+        #[serde(default)]
+        delay_after_ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
     },
     MouseMove {
         id: String,
         x: i32,
         y: i32,
+        #[serde(default)]
+        delay_after_ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
     },
     KeyTap {
         id: String,
@@ -24,6 +46,18 @@ pub enum MacroStep {
         dwell_ms: u64,
         #[serde(default)]
         extended: bool,
+        #[serde(default)]
+        ctrl: bool,
+        #[serde(default)]
+        alt: bool,
+        #[serde(default)]
+        shift: bool,
+        #[serde(default = "default_one")]
+        repeat: u32,
+        #[serde(default)]
+        delay_after_ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
     },
     KeyDown {
         id: String,
@@ -31,6 +65,10 @@ pub enum MacroStep {
         label: String,
         #[serde(default)]
         extended: bool,
+        #[serde(default)]
+        delay_after_ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
     },
     KeyUp {
         id: String,
@@ -38,23 +76,90 @@ pub enum MacroStep {
         label: String,
         #[serde(default)]
         extended: bool,
+        #[serde(default)]
+        delay_after_ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
     },
     Delay {
         id: String,
         ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
     },
 }
 
 impl MacroStep {
+    pub fn id(&self) -> &str {
+        match self {
+            MacroStep::MouseClick { id, .. }
+            | MacroStep::MouseMove { id, .. }
+            | MacroStep::KeyTap { id, .. }
+            | MacroStep::KeyDown { id, .. }
+            | MacroStep::KeyUp { id, .. }
+            | MacroStep::Delay { id, .. } => id,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        match self {
+            MacroStep::MouseClick { enabled, .. }
+            | MacroStep::MouseMove { enabled, .. }
+            | MacroStep::KeyTap { enabled, .. }
+            | MacroStep::KeyDown { enabled, .. }
+            | MacroStep::KeyUp { enabled, .. }
+            | MacroStep::Delay { enabled, .. } => *enabled,
+        }
+    }
+
+    pub fn repeat_count(&self) -> u32 {
+        match self {
+            MacroStep::MouseClick { repeat, .. } | MacroStep::KeyTap { repeat, .. } => {
+                (*repeat).clamp(1, 999)
+            }
+            _ => 1,
+        }
+    }
+
+    pub fn delay_after(&self) -> u64 {
+        match self {
+            MacroStep::MouseClick { delay_after_ms, .. }
+            | MacroStep::MouseMove { delay_after_ms, .. }
+            | MacroStep::KeyTap { delay_after_ms, .. }
+            | MacroStep::KeyDown { delay_after_ms, .. }
+            | MacroStep::KeyUp { delay_after_ms, .. } => *delay_after_ms,
+            MacroStep::Delay { .. } => 0,
+        }
+    }
+
     pub fn sanitize(&mut self) {
         match self {
-            MacroStep::KeyTap { dwell_ms, .. } => {
+            MacroStep::MouseClick {
+                repeat,
+                delay_after_ms,
+                ..
+            } => {
+                *repeat = (*repeat).clamp(1, 999);
+                *delay_after_ms = (*delay_after_ms).min(600_000);
+            }
+            MacroStep::MouseMove { delay_after_ms, .. }
+            | MacroStep::KeyDown { delay_after_ms, .. }
+            | MacroStep::KeyUp { delay_after_ms, .. } => {
+                *delay_after_ms = (*delay_after_ms).min(600_000);
+            }
+            MacroStep::KeyTap {
+                dwell_ms,
+                repeat,
+                delay_after_ms,
+                ..
+            } => {
                 *dwell_ms = (*dwell_ms).clamp(1, 5_000);
+                *repeat = (*repeat).clamp(1, 999);
+                *delay_after_ms = (*delay_after_ms).min(600_000);
             }
             MacroStep::Delay { ms, .. } => {
                 *ms = (*ms).clamp(1, 600_000);
             }
-            _ => {}
         }
     }
 }
@@ -74,6 +179,12 @@ pub struct MacroScript {
     pub steps: Vec<MacroStep>,
     pub repeat_mode: MacroRepeatMode,
     pub speed_multiplier: f64,
+    #[serde(default)]
+    pub jitter_enabled: bool,
+    #[serde(default)]
+    pub jitter_ms: u64,
+    #[serde(default = "default_gap_ms")]
+    pub default_gap_ms: u64,
 }
 
 impl MacroScript {
@@ -84,6 +195,9 @@ impl MacroScript {
             steps: Vec::new(),
             repeat_mode: MacroRepeatMode::Once,
             speed_multiplier: 1.0,
+            jitter_enabled: false,
+            jitter_ms: 0,
+            default_gap_ms: default_gap_ms(),
         }
     }
 
@@ -95,6 +209,8 @@ impl MacroScript {
             self.speed_multiplier = 1.0;
         }
         self.speed_multiplier = self.speed_multiplier.clamp(0.1, 10.0);
+        self.jitter_ms = self.jitter_ms.min(5_000);
+        self.default_gap_ms = self.default_gap_ms.min(60_000);
         if let MacroRepeatMode::Count(n) = self.repeat_mode {
             self.repeat_mode = MacroRepeatMode::Count(n.max(1));
         }
@@ -110,6 +226,10 @@ pub struct MacroProfileConfig {
     pub macros: Vec<MacroScript>,
     pub record_delays: bool,
     pub record_mouse_moves: bool,
+    #[serde(default)]
+    pub record_countdown_secs: u32,
+    #[serde(default)]
+    pub record_append: bool,
     pub play_hotkey: Option<HotkeyBinding>,
     pub record_hotkey: Option<HotkeyBinding>,
     pub trigger_mode: TriggerMode,
@@ -123,6 +243,8 @@ impl Default for MacroProfileConfig {
             macros: vec![initial],
             record_delays: true,
             record_mouse_moves: false,
+            record_countdown_secs: 0,
+            record_append: false,
             play_hotkey: Some(HotkeyBinding::key(0x77, "F8")), // VK_F8
             record_hotkey: Some(HotkeyBinding::key(0x78, "F9")), // VK_F9
             trigger_mode: TriggerMode::Toggle,
@@ -135,6 +257,7 @@ impl MacroProfileConfig {
         if self.macros.is_empty() {
             self.macros.push(MacroScript::new_empty("macro-1", "Sequence 1"));
         }
+        self.record_countdown_secs = self.record_countdown_secs.min(10);
         for m in &mut self.macros {
             m.sanitize();
         }

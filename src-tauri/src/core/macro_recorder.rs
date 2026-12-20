@@ -67,6 +67,7 @@ impl MacroRecorder {
                 self.steps.push(MacroStep::Delay {
                     id,
                     ms: delta.min(60_000),
+                    enabled: true,
                 });
             }
         }
@@ -90,6 +91,8 @@ impl MacroRecorder {
                     vk: *vk,
                     label: vk_to_label(*vk),
                     extended: *extended,
+                    delay_after_ms: 0,
+                    enabled: true,
                 });
                 self.pending_key_down_idx = Some((idx, *vk, now_ms));
                 self.last_event_ms = Some(now_ms);
@@ -109,6 +112,12 @@ impl MacroRecorder {
                             label: vk_to_label(*vk),
                             dwell_ms: dwell,
                             extended: *extended,
+                            ctrl: false,
+                            alt: false,
+                            shift: false,
+                            repeat: 1,
+                            delay_after_ms: 0,
+                            enabled: true,
                         };
                         self.pending_key_down_idx = None;
                         self.last_event_ms = Some(now_ms);
@@ -122,6 +131,8 @@ impl MacroRecorder {
                     vk: *vk,
                     label: vk_to_label(*vk),
                     extended: *extended,
+                    delay_after_ms: 0,
+                    enabled: true,
                 });
                 self.pending_key_down_idx = None;
                 self.last_event_ms = Some(now_ms);
@@ -141,6 +152,9 @@ impl MacroRecorder {
                     click_kind: ClickKind::Single,
                     x: Some(*x),
                     y: Some(*y),
+                    repeat: 1,
+                    delay_after_ms: 0,
+                    enabled: true,
                 });
                 self.pending_key_down_idx = None;
                 self.last_event_ms = Some(now_ms);
@@ -156,13 +170,107 @@ impl MacroRecorder {
                 }
                 self.push_delay_if_needed(now_ms);
                 let id = self.alloc_id();
-                self.steps.push(MacroStep::MouseMove { id, x: *x, y: *y });
+                self.steps.push(MacroStep::MouseMove {
+                    id,
+                    x: *x,
+                    y: *y,
+                    delay_after_ms: 0,
+                    enabled: true,
+                });
                 self.last_move_ms = Some(now_ms);
                 self.last_event_ms = Some(now_ms);
             }
             RawInputEvent::MouseUp { .. } => {}
         }
     }
+}
+
+fn mod_flag_for_vk(vk: u16) -> Option<u8> {
+    match vk {
+        0x11 | 0xA2 | 0xA3 => Some(1), // CTRL
+        0x12 | 0xA4 | 0xA5 => Some(2), // ALT
+        0x10 | 0xA0 | 0xA1 => Some(4), // SHIFT
+        _ => None,
+    }
+}
+
+/// Cleans up freshly recorded macro steps:
+/// 1. Collapses `KeyDown(mod) + [Delay] + KeyTap(key) + [Delay] + KeyUp(mod)` chords into a single `KeyTap` with modifier flags.
+/// 2. Folds standalone `Delay` steps into the previous step's `delay_after_ms` so every row is compact and editable.
+pub fn compact_recorded_steps(raw: Vec<MacroStep>) -> Vec<MacroStep> {
+    // Pass 1: collapse simple single-modifier chords (allows optional Delay nodes inside).
+    let mut chorded: Vec<MacroStep> = Vec::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < raw.len() {
+        if let MacroStep::KeyDown { vk: mvk, .. } = &raw[i] {
+            if let Some(flag) = mod_flag_for_vk(*mvk) {
+                // Find matching KeyTap followed by matching KeyUp (skipping optional delays).
+                let mut j = i + 1;
+                while j < raw.len() && matches!(raw[j], MacroStep::Delay { .. }) {
+                    j += 1;
+                }
+                if j < raw.len() {
+                    if let MacroStep::KeyTap { .. } = &raw[j] {
+                        let mut k = j + 1;
+                        while k < raw.len() && matches!(raw[k], MacroStep::Delay { .. }) {
+                            k += 1;
+                        }
+                        if k < raw.len() {
+                            if let MacroStep::KeyUp { vk: uvk, .. } = &raw[k] {
+                                if mod_flag_for_vk(*uvk) == Some(flag) {
+                                    let mut tap = raw[j].clone();
+                                    if let MacroStep::KeyTap {
+                                        ctrl, alt, shift, ..
+                                    } = &mut tap
+                                    {
+                                        if flag == 1 {
+                                            *ctrl = true;
+                                        } else if flag == 2 {
+                                            *alt = true;
+                                        } else if flag == 4 {
+                                            *shift = true;
+                                        }
+                                    }
+                                    chorded.push(tap);
+                                    i = k + 1;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        chorded.push(raw[i].clone());
+        i += 1;
+    }
+
+    // Pass 2: fold Delay steps into the preceding action's `delay_after_ms`.
+    let mut out: Vec<MacroStep> = Vec::with_capacity(chorded.len());
+    for step in chorded {
+        if let MacroStep::Delay { ms, enabled, .. } = &step {
+            if *enabled {
+                if let Some(last) = out.last_mut() {
+                    match last {
+                        MacroStep::MouseClick { delay_after_ms, .. }
+                        | MacroStep::MouseMove { delay_after_ms, .. }
+                        | MacroStep::KeyTap { delay_after_ms, .. }
+                        | MacroStep::KeyDown { delay_after_ms, .. }
+                        | MacroStep::KeyUp { delay_after_ms, .. } => {
+                            *delay_after_ms = delay_after_ms.saturating_add(*ms).min(600_000);
+                            continue;
+                        }
+                        MacroStep::Delay { ms: prev_ms, .. } => {
+                            *prev_ms = prev_ms.saturating_add(*ms).min(600_000);
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push(step);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -295,5 +403,57 @@ mod tests {
         assert!(matches!(steps[0], MacroStep::KeyDown { vk: 0xA0, .. }));
         assert!(matches!(steps[1], MacroStep::KeyTap { vk: 0x41, .. }));
         assert!(matches!(steps[2], MacroStep::KeyUp { vk: 0xA0, .. }));
+
+        let compacted = compact_recorded_steps(steps);
+        assert_eq!(compacted.len(), 1);
+        assert!(matches!(
+            compacted[0],
+            MacroStep::KeyTap {
+                vk: 0x41,
+                shift: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn compact_folds_delays_into_previous_step_delay_after() {
+        let raw = vec![
+            MacroStep::KeyTap {
+                id: "1".to_string(),
+                vk: 0x45,
+                label: "E".to_string(),
+                dwell_ms: 25,
+                extended: false,
+                ctrl: false,
+                alt: false,
+                shift: false,
+                repeat: 1,
+                delay_after_ms: 0,
+                enabled: true,
+            },
+            MacroStep::Delay {
+                id: "2".to_string(),
+                ms: 120,
+                enabled: true,
+            },
+            MacroStep::KeyTap {
+                id: "3".to_string(),
+                vk: 0x53,
+                label: "S".to_string(),
+                dwell_ms: 25,
+                extended: false,
+                ctrl: false,
+                alt: false,
+                shift: false,
+                repeat: 1,
+                delay_after_ms: 0,
+                enabled: true,
+            },
+        ];
+        let out = compact_recorded_steps(raw);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].delay_after(), 120);
+        assert_eq!(out[1].delay_after(), 0);
     }
 }

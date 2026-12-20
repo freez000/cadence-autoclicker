@@ -1,101 +1,114 @@
-/* Pure-CSS 3D tactile keycaps and sculpted mouse rig (compositor-only transforms) */
+/* Sleek matte-black low-profile 104-key keyboard + refined 3D mouse
+   4 unmistakably distinct presets: mechanical | pulse | flat | off */
 
 .stage-3d {
   --anim-intensity: 1;
   --anim-speed: 1;
-  --skirt-h: 5px;
-  --travel: calc(4.5px * var(--anim-intensity));
-  --down-ms: calc(55ms / var(--anim-speed));
-  --up-ms: calc(140ms / var(--anim-speed));
-  --ease-down: cubic-bezier(0.2, 0, 0, 1);
-  --ease-up: cubic-bezier(0.22, 1.25, 0.36, 1);
-}
-
-.stage-3d[data-anim-preset="mechanical"] {
-  --travel: calc(4.5px * var(--anim-intensity));
-  --ease-up: cubic-bezier(0.22, 1.25, 0.36, 1);
-}
-
-.stage-3d[data-anim-preset="pulse"] {
-  --travel: calc(2px * var(--anim-intensity));
-  --down-ms: calc(40ms / var(--anim-speed));
+  --skirt-h: 3px;
+  --travel: calc(3.2px * var(--anim-intensity));
+  --down-ms: calc(50ms / var(--anim-speed));
   --up-ms: calc(160ms / var(--anim-speed));
-  --ease-up: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-down: cubic-bezier(0.2, 0, 0, 1);
+  --ease-up: cubic-bezier(0.22, 1.35, 0.36, 1);
 }
 
-.stage-3d[data-anim-preset="flat"] {
-  --travel: 0px;
-  --down-ms: calc(30ms / var(--anim-speed));
-  --up-ms: calc(80ms / var(--anim-speed));
-}
-
-.stage-3d[data-anim-preset="flat"] .key-skirt,
-.stage-3d[data-anim-preset="flat"] .mouse-paddle-skirt {
-  opacity: 0.3;
-}
-
-.stage-3d[data-anim-preset="off"] *,
-.stage-3d[data-anim-preset="off"] *::before,
-.stage-3d[data-anim-preset="off"] *::after {
-  transition: none !important;
-  animation: none !important;
-}
-
-.stage-3d[data-anim-preset="off"] :is(.key-well, .mouse-paddle):is(:active, [data-pressed="true"]) :is(.key-face, .mouse-paddle-face),
-.stage-3d[data-anim-preset="flat"] :is(.key-well, .mouse-paddle):is(:active, [data-pressed="true"]) :is(.key-face, .mouse-paddle-face) {
-  transform: none !important;
-}
-
-.kbd-grid-75 {
+/* Full-size 104-key ANSI chassis (15U : 3U : 4U) */
+.kbd-chassis-full {
+  --frow-h: 22px;
+  --key-h: 32px;
+  --key-gap-x: 3px;
+  --key-gap-y: 4px;
   display: grid;
-  grid-template-columns: repeat(64, minmax(0, 1fr));
-  gap: 5px 4px;
-  padding: 10px;
-  background: var(--mono-0);
-  border: 1px solid var(--mono-3);
-  border-radius: 8px;
+  grid-template-columns: 15fr 3fr 4fr;
+  column-gap: 10px;
+  padding: 10px 11px;
+  background: #070707;
+  border: 1px solid #2a2a2a;
+  border-top-color: #3a3a3a;
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   perspective: 900px;
 }
 
+.kbd-block {
+  display: grid;
+  grid-template-rows: var(--frow-h) repeat(5, var(--key-h));
+  gap: var(--key-gap-y) var(--key-gap-x);
+}
+
+.kbd-block--main {
+  grid-template-columns: repeat(60, minmax(0, 1fr));
+}
+
+.kbd-block--nav {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.kbd-block--numpad {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.kbd-status-leds {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-right: 6px;
+}
+
+.kbd-led-pip {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #242424;
+  border: 1px solid #353535;
+}
+
+/* Keycap well */
 .key-well {
   position: relative;
-  height: 36px;
+  width: 100%;
+  height: 100%;
+  min-height: 20px;
   padding: 0;
   border: 0;
-  background: var(--mono-0);
-  border-radius: var(--radius-key);
+  background: #000000;
+  border-radius: 4px;
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-.key-well--frow {
-  height: 25px;
-}
-
 .key-skirt {
   position: absolute;
   inset: var(--skirt-h) 0 0 0;
-  border-radius: var(--radius-key);
-  background: var(--mono-3);
-  border: 1px solid #1c1c1c;
-  box-shadow: inset 0 -2px 0 0 #141414;
+  border-radius: 4px;
+  background: #0f0f0f;
+  border: 1px solid #1b1b1b;
 }
 
 .key-face {
   position: absolute;
   inset: 0 0 var(--skirt-h) 0;
   display: flex;
-  padding: 2px 3px 4px 3px;
-  border-radius: var(--radius-key);
-  background: #202020;
-  border: 1px solid var(--mono-4);
+  border-radius: 4px;
+  background: #1b1b1b;
+  border: 1px solid #2e2e2e;
+  border-top-color: #3e3e3e;
   transform: translate3d(0, 0, 0);
   will-change: transform;
   transition:
     transform var(--up-ms) var(--ease-up),
     background-color var(--up-ms) ease-out,
     border-color var(--up-ms) ease-out;
+}
+
+.key-well--mod .key-face {
+  background: #131313;
+  border-color: #262626;
+  border-top-color: #323232;
 }
 
 .key-crown {
@@ -105,124 +118,235 @@
   justify-content: center;
   width: 100%;
   height: 100%;
-  padding: 2px 4px;
+  padding: 1px 2px;
   border-radius: 3px;
-  background: var(--mono-2);
-  border: 1px solid #2a2a2a;
-  border-top-color: #383838;
-  transition: background-color var(--up-ms) ease-out, border-color var(--up-ms) ease-out;
 }
 
 .key-legend {
   font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
+  font-size: 8.5px;
+  font-weight: 500;
   line-height: 1;
-  letter-spacing: 0.02em;
-  color: var(--mono-6);
+  letter-spacing: 0.01em;
+  color: #cfcfcf;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
+.key-well--mod .key-legend {
+  font-size: 7.5px;
+  color: #9a9a9a;
+}
+
+.key-legend-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  line-height: 1;
+}
+
+.key-sub-legend {
+  font-size: 6.5px;
+  color: #666666;
+}
+
 .key-well[data-selected="true"] .key-face {
-  border-color: var(--mono-7);
+  border-color: #ffffff;
+  border-top-color: #ffffff;
 }
 
 .key-well[data-selected="true"] .key-legend {
-  color: var(--mono-7);
+  color: #ffffff;
 }
 
 .key-led {
   position: absolute;
-  right: 3px;
-  bottom: 3px;
+  right: 2px;
+  bottom: 2px;
   width: 3px;
   height: 3px;
-  background: var(--mono-7);
+  background: #ffffff;
 }
 
 .key-well:hover .key-face {
-  border-color: var(--mono-6);
+  border-color: #6e6e6e;
 }
 
-.key-well:active .key-face,
-.key-well[data-pressed="true"] .key-face {
-  transform: translate3d(0, var(--travel), 0) scale(0.992);
-  background: var(--mono-7);
-  border-color: var(--mono-7);
-  transition:
-    transform var(--down-ms) var(--ease-down),
-    background-color var(--down-ms) linear;
+/* ---------- PRESET 1: MECHANICAL (deep tactile tilt + spring rebound) ---------- */
+.stage-3d[data-anim-preset="mechanical"] {
+  --travel: calc(4.2px * var(--anim-intensity));
+  --down-ms: calc(45ms / var(--anim-speed));
+  --up-ms: calc(180ms / var(--anim-speed));
+  --ease-up: cubic-bezier(0.22, 1.5, 0.36, 1);
 }
 
-.key-well:active .key-crown,
-.key-well[data-pressed="true"] .key-crown {
-  background: var(--mono-7);
-  border-color: var(--mono-7);
+.stage-3d[data-anim-preset="mechanical"] .key-well:active .key-face,
+.stage-3d[data-anim-preset="mechanical"] .key-well[data-pressed="true"] .key-face,
+.stage-3d[data-anim-preset="mechanical"] .mouse-paddle:active .mouse-paddle-face,
+.stage-3d[data-anim-preset="mechanical"] .mouse-paddle[data-pressed="true"] .mouse-paddle-face {
+  transform: translate3d(0, var(--travel), 0) rotateX(-8deg) scale(0.96);
+  background: #e8e8e8;
+  border-color: #ffffff;
+  transition: transform var(--down-ms) var(--ease-down), background-color var(--down-ms) linear;
 }
 
-.key-well:active .key-legend,
-.key-well[data-pressed="true"] .key-legend {
-  color: var(--mono-0);
+.stage-3d[data-anim-preset="mechanical"] .key-well:active .key-legend,
+.stage-3d[data-anim-preset="mechanical"] .key-well[data-pressed="true"] .key-legend,
+.stage-3d[data-anim-preset="mechanical"] .mouse-paddle:active .mouse-stamp,
+.stage-3d[data-anim-preset="mechanical"] .mouse-paddle[data-pressed="true"] .mouse-stamp {
+  color: #000000;
 }
 
-.key-well:active .key-led,
-.key-well[data-pressed="true"] .key-led {
-  background: var(--mono-0);
+.stage-3d[data-anim-preset="mechanical"] .key-well:active .key-sub-legend,
+.stage-3d[data-anim-preset="mechanical"] .key-well[data-pressed="true"] .key-sub-legend {
+  color: #3a3a3a;
+}
+
+/* ---------- PRESET 2: PULSE (expanding monochrome perimeter ring) ---------- */
+.stage-3d[data-anim-preset="pulse"] {
+  --travel: calc(1.5px * var(--anim-intensity));
+  --down-ms: calc(35ms / var(--anim-speed));
+  --up-ms: calc(200ms / var(--anim-speed));
 }
 
 .stage-3d[data-anim-preset="pulse"] .key-well::after,
 .stage-3d[data-anim-preset="pulse"] .mouse-paddle::after {
   content: "";
   position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  border: 1px solid var(--mono-7);
+  inset: -2px;
+  border-radius: 5px;
+  border: 2px solid #ffffff;
   opacity: 0;
   pointer-events: none;
   transform: scale(1);
 }
 
-.stage-3d[data-anim-preset="pulse"] [data-pressed="true"]::after,
+.stage-3d[data-anim-preset="pulse"] .key-well[data-pressed="true"]::after,
 .stage-3d[data-anim-preset="pulse"] .key-well:active::after,
+.stage-3d[data-anim-preset="pulse"] .mouse-paddle[data-pressed="true"]::after,
 .stage-3d[data-anim-preset="pulse"] .mouse-paddle:active::after {
-  animation: mono-pulse-ring calc(240ms / var(--anim-speed)) cubic-bezier(0.16, 1, 0.3, 1);
+  animation: mono-pulse-ring calc(300ms / var(--anim-speed)) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.stage-3d[data-anim-preset="pulse"] .key-well:active .key-face,
+.stage-3d[data-anim-preset="pulse"] .key-well[data-pressed="true"] .key-face,
+.stage-3d[data-anim-preset="pulse"] .mouse-paddle:active .mouse-paddle-face,
+.stage-3d[data-anim-preset="pulse"] .mouse-paddle[data-pressed="true"] .mouse-paddle-face {
+  transform: translate3d(0, var(--travel), 0);
+  background: #2f2f2f;
+  border-color: #ffffff;
+}
+
+.stage-3d[data-anim-preset="pulse"] .key-well:active .key-legend,
+.stage-3d[data-anim-preset="pulse"] .key-well[data-pressed="true"] .key-legend,
+.stage-3d[data-anim-preset="pulse"] .mouse-paddle:active .mouse-stamp,
+.stage-3d[data-anim-preset="pulse"] .mouse-paddle[data-pressed="true"] .mouse-stamp {
+  color: #ffffff;
 }
 
 @keyframes mono-pulse-ring {
   0% {
-    opacity: 0.9;
+    opacity: 1;
     transform: scale(1);
   }
   100% {
     opacity: 0;
-    transform: scale(1.14);
+    transform: scale(1.36);
   }
 }
 
-/* Sculpted 3D Mouse Rig */
-.mouse-rig {
-  position: relative;
-  width: 184px;
-  height: 274px;
-  margin: 8px auto;
-  perspective: 800px;
+/* ---------- PRESET 3: FLAT (zero drop, instant stark white/black invert) ---------- */
+.stage-3d[data-anim-preset="flat"] {
+  --travel: 0px;
+  --down-ms: calc(25ms / var(--anim-speed));
+  --up-ms: calc(90ms / var(--anim-speed));
 }
 
-.mouse-rig--mini {
-  width: 78px;
-  height: 112px;
-  margin: 0;
+.stage-3d[data-anim-preset="flat"] .key-skirt,
+.stage-3d[data-anim-preset="flat"] .mouse-paddle-skirt {
+  display: none;
+}
+
+.stage-3d[data-anim-preset="flat"] .key-face,
+.stage-3d[data-anim-preset="flat"] .mouse-paddle-face {
+  inset: 0;
+  transform: none !important;
+}
+
+.stage-3d[data-anim-preset="flat"] .key-well:active .key-face,
+.stage-3d[data-anim-preset="flat"] .key-well[data-pressed="true"] .key-face,
+.stage-3d[data-anim-preset="flat"] .mouse-paddle:active .mouse-paddle-face,
+.stage-3d[data-anim-preset="flat"] .mouse-paddle[data-pressed="true"] .mouse-paddle-face {
+  background: #ffffff;
+  border-color: #ffffff;
+}
+
+.stage-3d[data-anim-preset="flat"] .key-well:active .key-legend,
+.stage-3d[data-anim-preset="flat"] .key-well[data-pressed="true"] .key-legend,
+.stage-3d[data-anim-preset="flat"] .mouse-paddle:active .mouse-stamp,
+.stage-3d[data-anim-preset="flat"] .mouse-paddle[data-pressed="true"] .mouse-stamp {
+  color: #000000;
+}
+
+/* ---------- PRESET 4: OFF (strictly zero motion, zero transition, zero flash) ---------- */
+.stage-3d[data-anim-preset="off"] *,
+.stage-3d[data-anim-preset="off"] *::before,
+.stage-3d[data-anim-preset="off"] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
+.stage-3d[data-anim-preset="off"] .key-skirt,
+.stage-3d[data-anim-preset="off"] .mouse-paddle-skirt {
+  opacity: 0.25;
+}
+
+.stage-3d[data-anim-preset="off"] .key-well:active .key-face,
+.stage-3d[data-anim-preset="off"] .key-well[data-pressed="true"] .key-face,
+.stage-3d[data-anim-preset="off"] .mouse-paddle:active .mouse-paddle-face,
+.stage-3d[data-anim-preset="off"] .mouse-paddle[data-pressed="true"] .mouse-paddle-face {
+  transform: none !important;
+  background: #1b1b1b !important;
+  border-color: #2e2e2e !important;
+}
+
+.stage-3d[data-anim-preset="off"] .key-well--mod:active .key-face,
+.stage-3d[data-anim-preset="off"] .key-well--mod[data-pressed="true"] .key-face {
+  background: #131313 !important;
+  border-color: #262626 !important;
+}
+
+.stage-3d[data-anim-preset="off"] .key-well[data-selected="true"]:active .key-face,
+.stage-3d[data-anim-preset="off"] .key-well[data-selected="true"][data-pressed="true"] .key-face,
+.stage-3d[data-anim-preset="off"] .mouse-paddle[data-selected="true"]:active .mouse-paddle-face,
+.stage-3d[data-anim-preset="off"] .mouse-paddle[data-selected="true"][data-pressed="true"] .mouse-paddle-face {
+  border-color: #ffffff !important;
+}
+
+.stage-3d[data-anim-preset="off"] .key-well:active .key-legend,
+.stage-3d[data-anim-preset="off"] .key-well[data-pressed="true"] .key-legend {
+  color: #cfcfcf !important;
+}
+
+/* ---------- Refined Minimalist 3D Mouse Silhouette ---------- */
+.mouse-rig {
+  position: relative;
+  width: 156px;
+  height: 238px;
+  margin: 10px auto;
+  perspective: 750px;
 }
 
 .mouse-base-plinth {
   position: absolute;
-  inset: 10px 2px -6px 2px;
-  border-radius: 82px 82px 92px 92px / 92px 92px 110px 110px;
-  background: #0f0f0f;
-  border: 1px solid var(--mono-3);
-  transform: rotateX(12deg);
+  inset: 8px 1px -5px 1px;
+  border-radius: 72px 72px 80px 80px / 82px 82px 96px 96px;
+  background: #0a0a0a;
+  border: 1px solid #222222;
+  transform: rotateX(10deg);
 }
 
 .mouse-shell {
@@ -231,65 +355,55 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 6px;
-  border-radius: 82px 82px 92px 92px / 92px 92px 110px 110px;
-  background: var(--mono-1);
-  border: 1px solid var(--mono-4);
-  transform: rotateX(12deg);
+  padding: 5px;
+  border-radius: 72px 72px 80px 80px / 82px 82px 96px 96px;
+  background: #101010;
+  border: 1px solid #353535;
+  transform: rotateX(10deg);
   overflow: hidden;
-}
-
-.mouse-rig--mini .mouse-shell {
-  padding: 4px;
 }
 
 .mouse-paddles {
   position: relative;
   display: grid;
-  grid-template-columns: 1fr 28px 1fr;
-  gap: 5px;
-  height: 124px;
-}
-
-.mouse-rig--mini .mouse-paddles {
-  grid-template-columns: 1fr 12px 1fr;
-  gap: 3px;
-  height: 52px;
+  grid-template-columns: 1fr 24px 1fr;
+  gap: 4px;
+  height: 108px;
 }
 
 .mouse-paddle {
   position: relative;
   padding: 0;
   border: 0;
-  background: var(--mono-0);
+  background: #000000;
   cursor: pointer;
 }
 
 .mouse-paddle--left {
-  border-radius: 74px 6px 4px 4px / 84px 6px 4px 4px;
+  border-radius: 66px 5px 4px 4px / 74px 5px 4px 4px;
 }
 
 .mouse-paddle--right {
-  border-radius: 6px 74px 4px 4px / 6px 84px 4px 4px;
+  border-radius: 5px 66px 4px 4px / 5px 74px 4px 4px;
 }
 
 .mouse-paddle-skirt {
   position: absolute;
-  inset: 6px 0 0 0;
+  inset: 4px 0 0 0;
   border-radius: inherit;
-  background: var(--mono-3);
+  background: #1b1b1b;
 }
 
 .mouse-paddle-face {
   position: absolute;
-  inset: 0 0 6px 0;
+  inset: 0 0 4px 0;
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-radius: inherit;
-  background: var(--mono-2);
-  border: 1px solid var(--mono-4);
+  background: #181818;
+  border: 1px solid #363636;
   transform: translate3d(0, 0, 0);
   will-change: transform;
   transition: transform var(--up-ms) var(--ease-up), background-color var(--up-ms) ease-out;
@@ -297,109 +411,76 @@
 
 .mouse-stamp {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.08em;
-  color: var(--mono-5);
-}
-
-.mouse-rig--mini .mouse-stamp {
-  display: none;
+  color: #777777;
 }
 
 .mouse-paddle[data-selected="true"] .mouse-paddle-face {
-  border-color: var(--mono-7);
+  border-color: #ffffff;
 }
 
 .mouse-paddle[data-selected="true"] .mouse-stamp {
-  color: var(--mono-7);
-}
-
-.mouse-paddle:active .mouse-paddle-face,
-.mouse-paddle[data-pressed="true"] .mouse-paddle-face {
-  transform: translate3d(0, var(--travel), 0) scale(0.992);
-  background: var(--mono-7);
-  border-color: var(--mono-7);
-  transition: transform var(--down-ms) var(--ease-down), background-color var(--down-ms) linear;
-}
-
-.mouse-paddle:active .mouse-stamp,
-.mouse-paddle[data-pressed="true"] .mouse-stamp {
-  color: var(--mono-0);
+  color: #ffffff;
 }
 
 .mouse-paddle--middle {
   align-self: center;
-  height: 64px;
-  border-radius: 12px;
-}
-
-.mouse-rig--mini .mouse-paddle--middle {
-  height: 28px;
+  height: 54px;
+  border-radius: 10px;
 }
 
 .mouse-wheel-well {
   position: absolute;
   inset: 0;
-  padding: 3px;
-  border-radius: 12px;
-  background: var(--mono-0);
-  border: 1px solid var(--mono-3);
+  padding: 2px;
+  border-radius: 10px;
+  background: #050505;
+  border: 1px solid #282828;
 }
 
 .mouse-wheel-knurl {
-  inset: 3px 3px 7px 3px;
-  border-radius: 8px;
+  inset: 2px 2px 5px 2px;
+  border-radius: 7px;
   padding: 0;
   background: repeating-linear-gradient(
     to bottom,
-    #2e2e2e 0px,
-    #2e2e2e 3px,
-    #141414 3px,
-    #141414 6px
-  );
-}
-
-.mouse-paddle--middle:is(:active, [data-pressed="true"]) .mouse-wheel-knurl {
-  background: repeating-linear-gradient(
-    to bottom,
-    #ffffff 0px,
-    #ffffff 3px,
-    #bfbfbf 3px,
-    #bfbfbf 6px
+    #2c2c2c 0px,
+    #2c2c2c 3px,
+    #121212 3px,
+    #121212 6px
   );
 }
 
 .mouse-palm {
   flex: 1;
-  margin-top: 6px;
-  border-top: 1px solid var(--mono-3);
+  margin-top: 5px;
+  border-top: 1px solid #222222;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .mouse-palm-emblem {
-  width: 24px;
-  height: 3px;
-  background: var(--mono-3);
+  width: 22px;
+  height: 2px;
+  background: #2b2b2b;
   transition: background-color 150ms ease;
 }
 
 .mouse-palm-emblem[data-running="true"] {
-  background: var(--mono-7);
+  background: #ffffff;
 }
 
-/* Mini preview grid in Macro / Settings */
+/* Preview key row in Settings */
 .mini-key-row {
   display: flex;
   gap: 6px;
   align-items: center;
 }
+
 .mini-key-row .key-well {
   width: 44px;
-  height: 40px;
-}
-.mini-key-row .key-well--wide {
-  width: 82px;
+  height: 38px;
 }

@@ -26,6 +26,9 @@ import type {
   MouseButtonKind,
   WindowEntry,
 } from "../types/cadence";
+import { MonoSelect } from "./ui/MonoSelect";
+import { MonoSlider } from "./ui/MonoSlider";
+import { ToggleSwitch } from "./ui/ToggleSwitch";
 
 type SettingsSection = "profiles" | "hotkeys" | "target" | "hud" | "motion" | "system";
 
@@ -181,14 +184,14 @@ export function SettingsTab({
                       type="button"
                       className="icon-btn"
                       onClick={() => onDuplicateProfile(p.id)}
-                      title={strings.duplicate}
+                      aria-label={strings.duplicate}
                     >
                       <Layers size={13} strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
                       className="icon-btn"
-                      title={strings.exportJson}
+                      aria-label={strings.exportJson}
                       onClick={async () => {
                         setJsonBuffer(await onExportProfile(p.id));
                         setImportError(null);
@@ -200,7 +203,7 @@ export function SettingsTab({
                       <button
                         type="button"
                         className="icon-btn"
-                        title={strings.delete}
+                        aria-label={strings.delete}
                         onClick={() => onDeleteProfile(p.id)}
                       >
                         <Trash2 size={13} strokeWidth={1.75} />
@@ -210,7 +213,9 @@ export function SettingsTab({
                 </div>
               ))}
               <div className="section-block">
-                <span className="section-title">{strings.importJson} / {strings.exportJson}</span>
+                <span className="section-title">
+                  {strings.importJson} / {strings.exportJson}
+                </span>
                 <textarea
                   className="textarea"
                   placeholder={strings.importPlaceholder}
@@ -239,80 +244,74 @@ export function SettingsTab({
             </>
           )}
 
-          {section === "hotkeys" && (() => {
-            const items = [
-              {
-                slot: "mouse",
-                label: `${strings.tabMouse}`,
-                binding: activeProfile.mouse.hotkey,
-              },
-              {
-                slot: "keyboard",
-                label: `${strings.tabKeyboard}`,
-                binding: activeProfile.keyboard.hotkey,
-              },
-              {
-                slot: "macro_play",
-                label: `${strings.tabMacro} - ${strings.playHotkey}`,
-                binding: activeProfile.macro_config.play_hotkey,
-              },
-              {
-                slot: "macro_record",
-                label: `${strings.tabMacro} - ${strings.recordHotkey}`,
-                binding: activeProfile.macro_config.record_hotkey,
-              },
-              {
-                slot: "panic",
-                label: strings.panicStop,
-                binding: store.ui.panic_hotkey,
-              },
-            ];
-            return (
-              <>
-                <h2 className="section-title">{strings.hotkey}</h2>
-                <div className="section-block">
-                  {items.map((item) => {
-                    const conflict = item.binding
-                      ? items.find(
-                          (other) =>
-                            other.slot !== item.slot &&
-                            other.binding !== null &&
-                            other.binding.vk === item.binding!.vk &&
-                            other.binding.ctrl === item.binding!.ctrl &&
-                            other.binding.alt === item.binding!.alt &&
-                            other.binding.shift === item.binding!.shift &&
-                            other.binding.is_mouse === item.binding!.is_mouse
-                        )
-                      : undefined;
-                    return (
-                      <div key={item.slot} className="row">
-                        <span className="row-inline">
-                          <span>{item.label}</span>
-                          {conflict && (
-                            <span
-                              className="row-inline"
-                              style={{ fontSize: 10.5, color: "var(--ink-peak)" }}
-                              title={`${strings.conflictWarn}: ${conflict.label}`}
-                            >
-                              <CircleAlert size={12} strokeWidth={1.75} />
-                              <span>{strings.conflictWarn}: {conflict.label}</span>
-                            </span>
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          className="keycap-pill"
-                          onClick={() => onStartCaptureSlot(item.slot)}
-                        >
-                          {item.binding?.label ?? "--"}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            );
-          })()}
+          {section === "hotkeys" &&
+            (() => {
+              const items = [
+                { slot: "mouse", label: strings.tabMouse, binding: activeProfile.mouse.hotkey },
+                {
+                  slot: "keyboard",
+                  label: strings.tabKeyboard,
+                  binding: activeProfile.keyboard.hotkey,
+                },
+                {
+                  slot: "macro_play",
+                  label: `${strings.tabMacro} - ${strings.playHotkey}`,
+                  binding: activeProfile.macro_config.play_hotkey,
+                },
+                {
+                  slot: "macro_record",
+                  label: `${strings.tabMacro} - ${strings.recordHotkey}`,
+                  binding: activeProfile.macro_config.record_hotkey,
+                },
+                { slot: "panic", label: strings.panicStop, binding: store.ui.panic_hotkey },
+              ];
+              return (
+                <>
+                  <h2 className="section-title">{strings.hotkey}</h2>
+                  <div className="section-block">
+                    {items.map((item) => {
+                      const conflict = item.binding
+                        ? items.find(
+                            (other) =>
+                              other.slot !== item.slot &&
+                              other.binding !== null &&
+                              other.binding.vk === item.binding!.vk &&
+                              other.binding.ctrl === item.binding!.ctrl &&
+                              other.binding.alt === item.binding!.alt &&
+                              other.binding.shift === item.binding!.shift &&
+                              other.binding.is_mouse === item.binding!.is_mouse
+                          )
+                        : undefined;
+                      return (
+                        <div key={item.slot} className="row">
+                          <span className="row-inline">
+                            <span>{item.label}</span>
+                            {conflict && (
+                              <span
+                                className="row-inline"
+                                style={{ fontSize: 10.5, color: "var(--ink-peak)" }}
+                              >
+                                <CircleAlert size={12} strokeWidth={1.75} />
+                                <span>
+                                  {strings.conflictWarn}: {conflict.label}
+                                </span>
+                              </span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            className="keycap-pill"
+                            onClick={() => onStartCaptureSlot(item.slot)}
+                          >
+                            {item.binding?.label ?? "--"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
 
           {section === "target" && (
             <>
@@ -323,29 +322,31 @@ export function SettingsTab({
                   <span>{strings.refresh}</span>
                 </button>
               </div>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={activeProfile.target_window.enabled}
-                  onChange={(e) => updateTarget({ enabled: e.target.checked })}
-                />
-                <span>{strings.enableTargetLock}</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={activeProfile.target_window.pause_on_focus_loss}
-                  onChange={(e) => updateTarget({ pause_on_focus_loss: e.target.checked })}
-                />
-                <span>{strings.pauseOnLostFocus}</span>
-              </label>
+              <ToggleSwitch
+                checked={activeProfile.target_window.enabled}
+                onChange={(enabled) => updateTarget({ enabled })}
+                label={strings.enableTargetLock}
+              />
+              <ToggleSwitch
+                checked={activeProfile.target_window.pause_on_focus_loss}
+                onChange={(pause_on_focus_loss) => updateTarget({ pause_on_focus_loss })}
+                label={strings.pauseOnLostFocus}
+              />
               <div className="section-block">
-                <select
-                  className="select"
+                <MonoSelect
+                  ariaLabel={strings.targetWindow}
                   disabled={!activeProfile.target_window.enabled}
-                  value={activeProfile.target_window.hwnd ?? ""}
-                  onChange={(e) => {
-                    const hwnd = e.target.value ? Number(e.target.value) : null;
+                  value={activeProfile.target_window.hwnd ? String(activeProfile.target_window.hwnd) : ""}
+                  options={[
+                    { value: "", label: strings.allWindows },
+                    ...windows.map((w) => ({
+                      value: String(w.hwnd),
+                      label: w.title,
+                      sublabel: w.process_name || undefined,
+                    })),
+                  ]}
+                  onChange={(val) => {
+                    const hwnd = val ? Number(val) : null;
                     const found = windows.find((w) => w.hwnd === hwnd);
                     updateTarget({
                       hwnd,
@@ -353,15 +354,7 @@ export function SettingsTab({
                       title_contains: found?.title ?? null,
                     });
                   }}
-                >
-                  <option value="">{strings.allWindows}</option>
-                  {windows.map((w) => (
-                    <option key={w.hwnd} value={w.hwnd}>
-                      {w.process_name ? `[${w.process_name}] ` : ""}
-                      {w.title}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             </>
           )}
@@ -369,22 +362,16 @@ export function SettingsTab({
           {section === "hud" && (
             <>
               <h2 className="section-title">{strings.hudSection}</h2>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={store.ui.hud.visible}
-                  onChange={(e) => updateHud({ visible: e.target.checked })}
-                />
-                <span>{strings.showHud}</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={store.ui.hud.click_through}
-                  onChange={(e) => updateHud({ click_through: e.target.checked })}
-                />
-                <span>{strings.clickThrough}</span>
-              </label>
+              <ToggleSwitch
+                checked={store.ui.hud.visible}
+                onChange={(visible) => updateHud({ visible })}
+                label={strings.showHud}
+              />
+              <ToggleSwitch
+                checked={store.ui.hud.click_through}
+                onChange={(click_through) => updateHud({ click_through })}
+                label={strings.clickThrough}
+              />
 
               <div className="section-block">
                 <span className="section-hint">{strings.hudCorner}</span>
@@ -410,30 +397,21 @@ export function SettingsTab({
 
               <div className="section-block">
                 <span className="section-hint">{strings.hudFields}</span>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={store.ui.hud.show_rate}
-                    onChange={(e) => updateHud({ show_rate: e.target.checked })}
-                  />
-                  <span>{strings.showRate}</span>
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={store.ui.hud.show_count}
-                    onChange={(e) => updateHud({ show_count: e.target.checked })}
-                  />
-                  <span>{strings.showCount}</span>
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={store.ui.hud.show_target}
-                    onChange={(e) => updateHud({ show_target: e.target.checked })}
-                  />
-                  <span>{strings.showTarget}</span>
-                </label>
+                <ToggleSwitch
+                  checked={store.ui.hud.show_rate}
+                  onChange={(show_rate) => updateHud({ show_rate })}
+                  label={strings.showRate}
+                />
+                <ToggleSwitch
+                  checked={store.ui.hud.show_count}
+                  onChange={(show_count) => updateHud({ show_count })}
+                  label={strings.showCount}
+                />
+                <ToggleSwitch
+                  checked={store.ui.hud.show_target}
+                  onChange={(show_target) => updateHud({ show_target })}
+                  label={strings.showTarget}
+                />
               </div>
             </>
           )}
@@ -443,6 +421,24 @@ export function SettingsTab({
               <div>
                 <h2 className="section-title">{strings.animSection}</h2>
                 <p className="section-hint">{strings.animDesc}</p>
+              </div>
+
+              <div className="section-block">
+                <ToggleSwitch
+                  checked={store.ui.show_3d_keyboard}
+                  onChange={(show_3d_keyboard) => updateUi({ show_3d_keyboard })}
+                  label={strings.show3dKeyboard}
+                />
+                <ToggleSwitch
+                  checked={store.ui.show_3d_mouse}
+                  onChange={(show_3d_mouse) => updateUi({ show_3d_mouse })}
+                  label={strings.show3dMouse}
+                />
+                <ToggleSwitch
+                  checked={store.ui.live_gui_preview}
+                  onChange={(live_gui_preview) => updateUi({ live_gui_preview })}
+                  label={strings.liveGuiPreview}
+                />
               </div>
 
               <div
@@ -474,7 +470,7 @@ export function SettingsTab({
                 <button
                   type="button"
                   className="key-well"
-                  style={{ width: 76, height: 40 }}
+                  style={{ width: 76, height: 38 }}
                   data-pressed={pressedButton === "left"}
                   onClick={() => onTestPulse("mouse", "left", null)}
                 >
@@ -514,28 +510,28 @@ export function SettingsTab({
                     {Math.round(store.ui.anim_intensity * 100)}%
                   </span>
                 </div>
-                <input
-                  type="range"
-                  className="range"
+                <MonoSlider
+                  ariaLabel={strings.animDepth}
                   min={0}
                   max={1.5}
                   step={0.1}
+                  disabled={store.ui.anim_preset === "off" || store.ui.anim_preset === "flat"}
                   value={store.ui.anim_intensity}
-                  onChange={(e) => updateUi({ anim_intensity: Number(e.target.value) })}
+                  onChange={(anim_intensity) => updateUi({ anim_intensity })}
                 />
 
                 <div className="row">
                   <span className="section-hint">{strings.animSpeed}</span>
                   <span className="telemetry-sub">{store.ui.anim_speed.toFixed(1)}x</span>
                 </div>
-                <input
-                  type="range"
-                  className="range"
+                <MonoSlider
+                  ariaLabel={strings.animSpeed}
                   min={0.5}
                   max={2.0}
                   step={0.1}
+                  disabled={store.ui.anim_preset === "off"}
                   value={store.ui.anim_speed}
-                  onChange={(e) => updateUi({ anim_speed: Number(e.target.value) })}
+                  onChange={(anim_speed) => updateUi({ anim_speed })}
                 />
               </div>
             </>
@@ -544,22 +540,16 @@ export function SettingsTab({
           {section === "system" && (
             <>
               <h2 className="section-title">{strings.systemSection}</h2>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={store.ui.always_on_top}
-                  onChange={(e) => updateUi({ always_on_top: e.target.checked })}
-                />
-                <span>{strings.alwaysOnTop}</span>
-              </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={store.ui.minimize_to_tray}
-                  onChange={(e) => updateUi({ minimize_to_tray: e.target.checked })}
-                />
-                <span>{strings.minimizeToTray}</span>
-              </label>
+              <ToggleSwitch
+                checked={store.ui.always_on_top}
+                onChange={(always_on_top) => updateUi({ always_on_top })}
+                label={strings.alwaysOnTop}
+              />
+              <ToggleSwitch
+                checked={store.ui.minimize_to_tray}
+                onChange={(minimize_to_tray) => updateUi({ minimize_to_tray })}
+                label={strings.minimizeToTray}
+              />
               <div className="row">
                 <span className="section-hint">{strings.language}</span>
                 <div className="segmented">

@@ -1,4 +1,4 @@
-import { type CSSProperties, useState } from "react";
+import { useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -14,9 +14,7 @@ import {
 } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
-import { MINI_KEYCAPS } from "../lib/keyboardLayout";
 import type {
-  AnimPreset,
   ClickKind,
   MacroProfileConfig,
   MacroRepeatMode,
@@ -25,27 +23,28 @@ import type {
   MouseButtonKind,
   TelemetrySnapshot,
 } from "../types/cadence";
-import { Mouse3DStage } from "./Mouse3DStage";
+import { MonoSelect } from "./ui/MonoSelect";
+import { MonoStepper } from "./ui/MonoStepper";
+import { MonoTooltip } from "./ui/MonoTooltip";
+import { ToggleSwitch } from "./ui/ToggleSwitch";
 
 interface MacroTabProps {
   config: MacroProfileConfig;
   telemetry: TelemetrySnapshot;
-  animPreset: AnimPreset;
-  animIntensity: number;
-  animSpeed: number;
-  pressedButton: MouseButtonKind | null;
-  pressedVk: number | null;
   onChange: (next: MacroProfileConfig) => void;
   onTogglePlay: () => void;
   onToggleRecord: () => void;
   onStartCapturePlayHotkey: () => void;
   onStartCaptureRecordHotkey: () => void;
   onStartCaptureStepKey: (stepId: string) => void;
-  onTestPulse: (kind: "mouse" | "key", code: string, vk: number | null) => void;
   strings: I18nStrings;
 }
 
-function stepLabel(step: MacroStep): { title: string; detail: string; kind: "mouse" | "key" | "delay" } {
+function stepLabel(step: MacroStep): {
+  title: string;
+  detail: string;
+  kind: "mouse" | "key" | "delay";
+} {
   switch (step.type) {
     case "mouse_click":
       return {
@@ -61,7 +60,7 @@ function stepLabel(step: MacroStep): { title: string; detail: string; kind: "mou
       };
     case "key_tap":
       return {
-        title: `Key tap`,
+        title: "Key tap",
         detail: `${step.label} (${step.dwell_ms}ms)`,
         kind: "key",
       };
@@ -74,25 +73,21 @@ function stepLabel(step: MacroStep): { title: string; detail: string; kind: "mou
   }
 }
 
+let stepSeq = 1;
 function makeStepId(): string {
-  return `step-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  stepSeq += 1;
+  return `step-${Date.now()}-${stepSeq}`;
 }
 
 export function MacroTab({
   config,
   telemetry,
-  animPreset,
-  animIntensity,
-  animSpeed,
-  pressedButton,
-  pressedVk,
   onChange,
   onTogglePlay,
   onToggleRecord,
   onStartCapturePlayHotkey,
   onStartCaptureRecordHotkey,
   onStartCaptureStepKey,
-  onTestPulse,
   strings,
 }: MacroTabProps) {
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
@@ -179,59 +174,59 @@ export function MacroTab({
     return acc;
   }, 0);
 
-  const stageStyle = {
-    "--anim-intensity": String(animIntensity),
-    "--anim-speed": String(animSpeed),
-  } as CSSProperties;
-
   return (
     <div className="macro-layout">
       <div className="macro-toolbar">
         <div className="row-inline">
-          <select
-            className="select"
-            style={{ height: 26, maxWidth: 150 }}
+          <MonoSelect
+            compact
+            minWidth={136}
+            maxWidth={180}
+            ariaLabel="Macro selector"
             value={activeMacro.id}
-            onChange={(e) => onChange({ ...config, active_macro_id: e.target.value })}
-            aria-label="Macro selector"
-          >
-            {config.macros.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-          <button type="button" className="icon-btn" onClick={createMacro} title="New macro">
+            options={config.macros.map((m) => ({ value: m.id, label: m.name }))}
+            onChange={(id) => onChange({ ...config, active_macro_id: id })}
+          />
+          <button type="button" className="icon-btn" onClick={createMacro} aria-label="New macro">
             <Plus size={14} strokeWidth={1.75} />
           </button>
           {config.macros.length > 1 && (
-            <button type="button" className="icon-btn" onClick={deleteMacro} title={strings.delete}>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={deleteMacro}
+              aria-label="Delete macro"
+            >
               <Trash2 size={13} strokeWidth={1.75} />
             </button>
           )}
         </div>
 
         <div className="row-inline">
-          <button
-            type="button"
-            className={`btn btn-sm ${telemetry.macro_recording ? "btn-inverted" : ""}`}
-            onClick={onToggleRecord}
-          >
-            <CircleDot size={13} strokeWidth={1.75} />
-            <span>{telemetry.macro_recording ? strings.stopRecord : strings.record}</span>
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${telemetry.macro_running ? "btn-inverted" : ""}`}
-            onClick={onTogglePlay}
-          >
-            {telemetry.macro_running ? (
-              <Square size={12} strokeWidth={2} />
-            ) : (
-              <Play size={12} strokeWidth={2} />
-            )}
-            <span>{telemetry.macro_running ? strings.stop : strings.play}</span>
-          </button>
+          <MonoTooltip text={strings.tipRecord} placement="bottom">
+            <button
+              type="button"
+              className={`btn btn-sm ${telemetry.macro_recording ? "btn-inverted" : ""}`}
+              onClick={onToggleRecord}
+            >
+              <CircleDot size={13} strokeWidth={1.75} />
+              <span>{telemetry.macro_recording ? strings.stopRecord : strings.record}</span>
+            </button>
+          </MonoTooltip>
+          <MonoTooltip text={strings.tipPlay} placement="bottom">
+            <button
+              type="button"
+              className={`btn btn-sm ${telemetry.macro_running ? "btn-inverted" : ""}`}
+              onClick={onTogglePlay}
+            >
+              {telemetry.macro_running ? (
+                <Square size={12} strokeWidth={2} />
+              ) : (
+                <Play size={12} strokeWidth={2} />
+              )}
+              <span>{telemetry.macro_running ? strings.stop : strings.play}</span>
+            </button>
+          </MonoTooltip>
         </div>
 
         <div className="row-inline">
@@ -274,18 +269,28 @@ export function MacroTab({
           >
             {strings.addDelay}
           </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            onClick={() => updateActiveMacro((m) => ({ ...m, steps: [] }))}
-          >
-            {strings.clear}
-          </button>
+          <MonoTooltip text={strings.tipClear} placement="bottom">
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => updateActiveMacro((m) => ({ ...m, steps: [] }))}
+            >
+              {strings.clear}
+            </button>
+          </MonoTooltip>
         </div>
       </div>
 
       <div className="macro-body">
         <div className="macro-timeline">
+          <div className="macro-list-head">
+            <span>#</span>
+            <span />
+            <span>Action</span>
+            <span>Detail</span>
+            <span style={{ textAlign: "right" }}>Order</span>
+          </div>
+
           <div className="macro-list">
             {activeMacro.steps.length === 0 ? (
               <div className="empty-state">
@@ -305,10 +310,10 @@ export function MacroTab({
                     data-executing={isExecuting}
                     onClick={() => setSelectedStepId(step.id)}
                   >
-                    <span className="tabular" style={{ fontSize: 10.5, opacity: 0.7 }}>
+                    <span className="tabular" style={{ fontSize: 10.5, opacity: 0.65 }}>
                       {String(idx + 1).padStart(2, "0")}
                     </span>
-                    <span>
+                    <span style={{ display: "inline-flex" }}>
                       {info.kind === "mouse" ? (
                         <MousePointerClick size={13} strokeWidth={1.75} />
                       ) : info.kind === "key" ? (
@@ -317,11 +322,33 @@ export function MacroTab({
                         <Clock size={13} strokeWidth={1.75} />
                       )}
                     </span>
-                    <span style={{ fontWeight: 500 }}>{info.title}</span>
-                    <span className="tabular" style={{ fontSize: 11, opacity: 0.85 }}>
+                    <span
+                      style={{
+                        fontWeight: 500,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {info.title}
+                    </span>
+                    <span
+                      className="tabular"
+                      style={{
+                        fontSize: 11,
+                        opacity: 0.8,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
                       {info.detail}
                     </span>
-                    <span className="row-inline" onClick={(e) => e.stopPropagation()}>
+                    <span
+                      className="row-inline"
+                      style={{ justifyContent: "flex-end", gap: 2 }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
                         className="icon-btn"
@@ -387,128 +414,67 @@ export function MacroTab({
         </div>
 
         <aside className="macro-side">
-          <div className="macro-mini-stage">
-            <Mouse3DStage
-              selectedButton="left"
-              pressedButton={pressedButton}
-              isRunning={telemetry.macro_running}
-              animPreset={animPreset}
-              animIntensity={animIntensity}
-              animSpeed={animSpeed}
-              mini
-              onSelectAndTest={(b) => onTestPulse("mouse", b, null)}
-            />
-            <div className="stage-3d" data-anim-preset={animPreset} style={stageStyle}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 44px)", gap: 5 }}>
-                {MINI_KEYCAPS.slice(0, 6).map((k) => (
-                  <button
-                    key={k.vk}
-                    type="button"
-                    className="key-well"
-                    style={{ width: 44, height: 38 }}
-                    data-pressed={pressedVk === k.vk}
-                    onClick={() => onTestPulse("key", k.label, k.vk)}
-                  >
-                    <span className="key-skirt" aria-hidden="true" />
-                    <span className="key-face">
-                      <span className="key-crown">
-                        <span className="key-legend">{k.label === "SPACE" ? "SPC" : k.label}</span>
-                      </span>
-                    </span>
-                  </button>
-                ))}
+          <div className="section-block">
+            <h2 className="section-title">{strings.stepInspector}</h2>
+            {!selectedStep ? (
+              <p className="section-hint">{strings.selectStep}</p>
+            ) : selectedStep.type === "delay" ? (
+              <div className="row">
+                <span className="section-hint">Duration</span>
+                <MonoStepper
+                  ariaLabel="Delay ms"
+                  min={1}
+                  max={600000}
+                  unit="MS"
+                  width={116}
+                  value={selectedStep.ms}
+                  onChange={(ms) => updateStep({ ...selectedStep, ms })}
+                />
               </div>
-            </div>
-          </div>
-
-          <div className="macro-inspector">
-            <div className="section-block">
-              <h2 className="section-title">{strings.stepInspector}</h2>
-              {!selectedStep ? (
-                <p className="section-hint">{strings.selectStep}</p>
-              ) : selectedStep.type === "delay" ? (
+            ) : selectedStep.type === "mouse_click" ? (
+              <>
                 <div className="row">
-                  <span className="section-hint">Duration</span>
-                  <div className="row-inline">
-                    <input
-                      type="number"
-                      className="input input-num"
-                      min={1}
-                      max={600000}
-                      value={selectedStep.ms}
-                      onChange={(e) =>
-                        updateStep({
-                          ...selectedStep,
-                          ms: Math.max(1, Number(e.target.value) || 1),
-                        })
-                      }
-                    />
-                    <span className="telemetry-sub">MS</span>
-                  </div>
+                  <span className="section-hint">{strings.targetButton}</span>
+                  <MonoSelect
+                    compact
+                    align="right"
+                    minWidth={112}
+                    ariaLabel={strings.targetButton}
+                    value={selectedStep.button}
+                    options={[
+                      { value: "left" as MouseButtonKind, label: strings.left },
+                      { value: "middle" as MouseButtonKind, label: strings.middle },
+                      { value: "right" as MouseButtonKind, label: strings.right },
+                    ]}
+                    onChange={(button) => updateStep({ ...selectedStep, button })}
+                  />
                 </div>
-              ) : selectedStep.type === "mouse_click" ? (
-                <>
+                <div className="row">
+                  <span className="section-hint">{strings.clickType}</span>
+                  <MonoSelect
+                    compact
+                    align="right"
+                    minWidth={112}
+                    ariaLabel={strings.clickType}
+                    value={selectedStep.click_kind}
+                    options={[
+                      { value: "single" as ClickKind, label: strings.single },
+                      { value: "double" as ClickKind, label: strings.double },
+                    ]}
+                    onChange={(click_kind) => updateStep({ ...selectedStep, click_kind })}
+                  />
+                </div>
+                {selectedStep.x !== null && selectedStep.y !== null && (
                   <div className="row">
-                    <span className="section-hint">{strings.targetButton}</span>
-                    <select
-                      className="select"
-                      value={selectedStep.button}
-                      onChange={(e) =>
-                        updateStep({ ...selectedStep, button: e.target.value as MouseButtonKind })
-                      }
-                    >
-                      <option value="left">{strings.left}</option>
-                      <option value="middle">{strings.middle}</option>
-                      <option value="right">{strings.right}</option>
-                    </select>
+                    <span className="section-hint">Position</span>
+                    <span className="telemetry-sub">
+                      {selectedStep.x}, {selectedStep.y}
+                    </span>
                   </div>
-                  <div className="row">
-                    <span className="section-hint">{strings.clickType}</span>
-                    <select
-                      className="select"
-                      value={selectedStep.click_kind}
-                      onChange={(e) =>
-                        updateStep({ ...selectedStep, click_kind: e.target.value as ClickKind })
-                      }
-                    >
-                      <option value="single">{strings.single}</option>
-                      <option value="double">{strings.double}</option>
-                    </select>
-                  </div>
-                </>
-              ) : selectedStep.type === "key_tap" ? (
-                <>
-                  <div className="row">
-                    <span className="section-hint">Key</span>
-                    <button
-                      type="button"
-                      className="keycap-pill"
-                      onClick={() => onStartCaptureStepKey(selectedStep.id)}
-                    >
-                      {selectedStep.label}
-                    </button>
-                  </div>
-                  <div className="row">
-                    <span className="section-hint">{strings.dwell}</span>
-                    <div className="row-inline">
-                      <input
-                        type="number"
-                        className="input input-num"
-                        min={1}
-                        max={5000}
-                        value={selectedStep.dwell_ms}
-                        onChange={(e) =>
-                          updateStep({
-                            ...selectedStep,
-                            dwell_ms: Math.max(1, Number(e.target.value) || 1),
-                          })
-                        }
-                      />
-                      <span className="telemetry-sub">MS</span>
-                    </div>
-                  </div>
-                </>
-              ) : selectedStep.type === "key_down" || selectedStep.type === "key_up" ? (
+                )}
+              </>
+            ) : selectedStep.type === "key_tap" ? (
+              <>
                 <div className="row">
                   <span className="section-hint">Key</span>
                   <button
@@ -519,113 +485,125 @@ export function MacroTab({
                     {selectedStep.label}
                   </button>
                 </div>
-              ) : (
-                <div className="section-hint">{stepLabel(selectedStep).detail}</div>
-              )}
-            </div>
-
-            <div className="section-block">
-              <h2 className="section-title">{strings.playback}</h2>
-              <div className="row">
-                <span className="section-hint">{strings.repeat}</span>
-                <div className="segmented">
-                  {(["once", "count", "loop"] as MacroRepeatMode["mode"][]).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className="seg-btn"
-                      data-active={activeMacro.repeat_mode.mode === mode}
-                      onClick={() => {
-                        const rm: MacroRepeatMode =
-                          mode === "once"
-                            ? { mode: "once" }
-                            : mode === "count"
-                            ? { mode: "count", value: 3 }
-                            : { mode: "loop" };
-                        updateActiveMacro((m) => ({ ...m, repeat_mode: rm }));
-                      }}
-                    >
-                      {mode === "once"
-                        ? strings.once
-                        : mode === "count"
-                        ? strings.count
-                        : strings.loop}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {activeMacro.repeat_mode.mode === "count" && (
                 <div className="row">
-                  <span className="section-hint">{strings.count}</span>
-                  <input
-                    type="number"
-                    className="input input-num"
+                  <span className="section-hint">{strings.dwell}</span>
+                  <MonoStepper
+                    ariaLabel="Macro dwell ms"
                     min={1}
-                    value={activeMacro.repeat_mode.value}
-                    onChange={(e) =>
-                      updateActiveMacro((m) => ({
-                        ...m,
-                        repeat_mode: {
-                          mode: "count",
-                          value: Math.max(1, Number(e.target.value) || 1),
-                        },
-                      }))
-                    }
+                    max={5000}
+                    unit="MS"
+                    width={112}
+                    value={selectedStep.dwell_ms}
+                    onChange={(dwell_ms) => updateStep({ ...selectedStep, dwell_ms })}
                   />
                 </div>
-              )}
-
+              </>
+            ) : selectedStep.type === "key_down" || selectedStep.type === "key_up" ? (
               <div className="row">
-                <span className="section-hint">{strings.speed}</span>
-                <div className="row-inline">
-                  {[0.5, 1, 2].map((sp) => (
-                    <button
-                      key={sp}
-                      type="button"
-                      className={`btn btn-sm ${
-                        activeMacro.speed_multiplier === sp ? "btn-inverted" : ""
-                      }`}
-                      onClick={() =>
-                        updateActiveMacro((m) => ({ ...m, speed_multiplier: sp }))
-                      }
-                    >
-                      {sp}x
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.record_delays}
-                  onChange={(e) => onChange({ ...config, record_delays: e.target.checked })}
-                />
-                <span>{strings.recordDelays}</span>
-              </label>
-
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.record_mouse_moves}
-                  onChange={(e) => onChange({ ...config, record_mouse_moves: e.target.checked })}
-                />
-                <span>{strings.recordMoves}</span>
-              </label>
-
-              <div className="row">
-                <span className="section-hint">{strings.playHotkey}</span>
-                <button type="button" className="keycap-pill" onClick={onStartCapturePlayHotkey}>
-                  {config.play_hotkey?.label ?? "--"}
+                <span className="section-hint">Key</span>
+                <button
+                  type="button"
+                  className="keycap-pill"
+                  onClick={() => onStartCaptureStepKey(selectedStep.id)}
+                >
+                  {selectedStep.label}
                 </button>
               </div>
-              <div className="row">
-                <span className="section-hint">{strings.recordHotkey}</span>
-                <button type="button" className="keycap-pill" onClick={onStartCaptureRecordHotkey}>
-                  {config.record_hotkey?.label ?? "--"}
-                </button>
+            ) : (
+              <div className="section-hint">{stepLabel(selectedStep).detail}</div>
+            )}
+          </div>
+
+          <div className="section-block">
+            <h2 className="section-title">{strings.playback}</h2>
+            <div className="row">
+              <span className="section-hint">{strings.repeat}</span>
+              <div className="segmented">
+                {(["once", "count", "loop"] as MacroRepeatMode["mode"][]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className="seg-btn"
+                    data-active={activeMacro.repeat_mode.mode === mode}
+                    onClick={() => {
+                      const rm: MacroRepeatMode =
+                        mode === "once"
+                          ? { mode: "once" }
+                          : mode === "count"
+                          ? { mode: "count", value: 3 }
+                          : { mode: "loop" };
+                      updateActiveMacro((m) => ({ ...m, repeat_mode: rm }));
+                    }}
+                  >
+                    {mode === "once"
+                      ? strings.once
+                      : mode === "count"
+                      ? strings.count
+                      : strings.loop}
+                  </button>
+                ))}
               </div>
+            </div>
+
+            {activeMacro.repeat_mode.mode === "count" && (
+              <div className="row">
+                <span className="section-hint">{strings.count}</span>
+                <MonoStepper
+                  ariaLabel="Repeat count"
+                  min={1}
+                  max={9999}
+                  width={106}
+                  value={activeMacro.repeat_mode.value}
+                  onChange={(value) =>
+                    updateActiveMacro((m) => ({
+                      ...m,
+                      repeat_mode: { mode: "count", value },
+                    }))
+                  }
+                />
+              </div>
+            )}
+
+            <div className="row">
+              <span className="section-hint">{strings.speed}</span>
+              <div className="segmented">
+                {[0.5, 1, 2].map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    className="seg-btn"
+                    data-active={activeMacro.speed_multiplier === sp}
+                    onClick={() => updateActiveMacro((m) => ({ ...m, speed_multiplier: sp }))}
+                  >
+                    {sp}x
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <ToggleSwitch
+              checked={config.record_delays}
+              onChange={(record_delays) => onChange({ ...config, record_delays })}
+              label={strings.recordDelays}
+            />
+
+            <ToggleSwitch
+              checked={config.record_mouse_moves}
+              onChange={(record_mouse_moves) => onChange({ ...config, record_mouse_moves })}
+              label={strings.recordMoves}
+            />
+
+            <div className="row">
+              <span className="section-hint">{strings.playHotkey}</span>
+              <button type="button" className="keycap-pill" onClick={onStartCapturePlayHotkey}>
+                {config.play_hotkey?.label ?? "--"}
+              </button>
+            </div>
+            <div className="row">
+              <span className="section-hint">{strings.recordHotkey}</span>
+              <button type="button" className="keycap-pill" onClick={onStartCaptureRecordHotkey}>
+                {config.record_hotkey?.label ?? "--"}
+              </button>
             </div>
           </div>
         </aside>

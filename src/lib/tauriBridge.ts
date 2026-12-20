@@ -29,6 +29,7 @@ export function createDefaultProfile(id: string, name: string): Profile {
       jitter_enabled: false,
       jitter_ms: 8,
       position_mode: { mode: "follow_cursor" },
+      show_fixed_reticle: true,
       trigger_mode: "toggle",
       stop_condition: { kind: "unlimited" },
       hotkey: { vk: 0x75, label: "F6", ctrl: false, alt: false, shift: false, is_mouse: false },
@@ -83,6 +84,9 @@ export function createDefaultStore(): AppConfigStore {
       anim_preset: "mechanical",
       anim_intensity: 1.0,
       anim_speed: 1.0,
+      show_3d_keyboard: true,
+      show_3d_mouse: false,
+      live_gui_preview: true,
       always_on_top: false,
       minimize_to_tray: true,
       language: "fr",
@@ -139,7 +143,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.1.0",
+        version: "0.2.0",
       };
     }
     return tauriInvoke<FullAppState>("get_state");
@@ -232,6 +236,18 @@ export const bridge = {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const pos = await getCurrentWindow().outerPosition();
     await bridge.saveHudPosition(pos.x, pos.y);
+  },
+
+  async startDraggingMain(): Promise<void> {
+    if (!isTauriEnv()) return;
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().startDragging();
+  },
+
+  async onLiveInput(cb: (pulse: InputPulse) => void): Promise<() => void> {
+    if (!isTauriEnv()) return () => {};
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<InputPulse>("cadence:live-input", (e) => cb(e.payload));
   },
 
   async onTelemetry(cb: (snap: TelemetrySnapshot) => void): Promise<() => void> {

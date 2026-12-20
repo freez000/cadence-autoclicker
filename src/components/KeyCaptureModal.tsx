@@ -1,13 +1,16 @@
+import { useEffect } from "react";
 import { CircleAlert, Command, X } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
-import type { CaptureRequest } from "../types/cadence";
+import { domEventToVk, formatDomBindingLabel, isModifierCode } from "../lib/vkMap";
+import type { CaptureRequest, HotkeyBinding } from "../types/cadence";
 
 interface KeyCaptureModalProps {
   capture: CaptureRequest;
   conflictLabel: string | null;
   onCancel: () => void;
   onClear: () => void;
+  onDomCapture: (binding: HotkeyBinding) => void;
   strings: I18nStrings;
 }
 
@@ -16,8 +19,55 @@ export function KeyCaptureModal({
   conflictLabel,
   onCancel,
   onClear,
+  onDomCapture,
   strings,
 }: KeyCaptureModalProps) {
+  useEffect(() => {
+    if (capture.mode === "none") return;
+
+    // Reliable DOM keydown fallback while modal is focused (in case WH_KEYBOARD_LL is blocked).
+    function handleKeyDown(e: KeyboardEvent) {
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.code === "Escape") {
+        onCancel();
+        return;
+      }
+      if (capture.mode === "pick_point") return;
+
+      if (
+        capture.mode === "hotkey" &&
+        e.code === "Backspace" &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        onClear();
+        return;
+      }
+      if (isModifierCode(e.code)) return;
+
+      const mapped = domEventToVk(e);
+      if (!mapped) return;
+
+      const useMods = capture.mode === "hotkey";
+      onDomCapture({
+        vk: mapped.vk,
+        label: useMods
+          ? formatDomBindingLabel(mapped.label, e.ctrlKey, e.altKey, e.shiftKey)
+          : mapped.label,
+        ctrl: useMods ? e.ctrlKey : false,
+        alt: useMods ? e.altKey : false,
+        shift: useMods ? e.shiftKey : false,
+        is_mouse: false,
+      });
+    }
+
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
+  }, [capture, onCancel, onClear, onDomCapture]);
+
   if (capture.mode === "none") return null;
 
   const isPoint = capture.mode === "pick_point";

@@ -35,6 +35,7 @@ export interface MouseConfig {
   jitter_enabled: boolean;
   jitter_ms: number;
   position_mode: PositionMode;
+  show_fixed_reticle: boolean;
   trigger_mode: TriggerMode;
   stop_condition: StopCondition;
   hotkey: HotkeyBinding | null;
@@ -144,6 +145,9 @@ export interface UiSettings {
   anim_preset: AnimPreset;
   anim_intensity: number;
   anim_speed: number;
+  show_3d_keyboard: boolean;
+  show_3d_mouse: boolean;
+  live_gui_preview: boolean;
   always_on_top: boolean;
   minimize_to_tray: boolean;
   language: "fr" | "en";

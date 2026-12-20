@@ -5,11 +5,12 @@ import type { GuardStatus } from "../types/cadence";
 
 interface GuiGuardBannerProps {
   guard: GuardStatus;
+  warning?: string | null;
   strings: I18nStrings;
 }
 
-export function GuiGuardBanner({ guard, strings }: GuiGuardBannerProps) {
-  if (guard === "clear") return null;
+export function GuiGuardBanner({ guard, warning, strings }: GuiGuardBannerProps) {
+  if (guard === "clear" && !warning) return null;
 
   const messageMap: Record<Exclude<GuardStatus, "clear">, string> = {
     own_app_focused: strings.guardOwnFocus,
@@ -20,11 +21,13 @@ export function GuiGuardBanner({ guard, strings }: GuiGuardBannerProps) {
     blocked_uipi: strings.guardUipi,
   };
 
+  const text = guard !== "clear" ? messageMap[guard] : warning;
+
   return (
     <div className="guard-banner" role="status" aria-live="polite">
       <span className="guard-hatch" aria-hidden="true" />
       <ShieldAlert size={14} strokeWidth={1.75} />
-      <span>{messageMap[guard]}</span>
+      <span>{text}</span>
     </div>
   );
 }

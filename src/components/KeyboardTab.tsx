@@ -1,4 +1,4 @@
-import { Keyboard as KeyboardIcon, Play, Square } from "lucide-react";
+import { Eye, EyeOff, Keyboard as KeyboardIcon, Play, Square } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
 import type {
@@ -11,15 +11,22 @@ import type {
   TriggerMode,
 } from "../types/cadence";
 import { Keyboard3DStage } from "./Keyboard3DStage";
+import { MonoSelect } from "./ui/MonoSelect";
+import { MonoSlider } from "./ui/MonoSlider";
+import { MonoStepper } from "./ui/MonoStepper";
+import { MonoTooltip } from "./ui/MonoTooltip";
+import { ToggleSwitch } from "./ui/ToggleSwitch";
 
 interface KeyboardTabProps {
   config: KeyboardConfig;
   telemetry: TelemetrySnapshot;
+  show3dKeyboard: boolean;
   animPreset: AnimPreset;
   animIntensity: number;
   animSpeed: number;
   pressedVk: number | null;
   onChange: (next: KeyboardConfig) => void;
+  onToggle3dKeyboard: () => void;
   onChangePreset: (preset: AnimPreset) => void;
   onTestKey: (vk: number, label: string) => void;
   onToggleRun: () => void;
@@ -31,11 +38,13 @@ interface KeyboardTabProps {
 export function KeyboardTab({
   config,
   telemetry,
+  show3dKeyboard,
   animPreset,
   animIntensity,
   animSpeed,
   pressedVk,
   onChange,
+  onToggle3dKeyboard,
   onChangePreset,
   onTestKey,
   onToggleRun,
@@ -49,50 +58,83 @@ export function KeyboardTab({
       : Math.max(1, config.interval_ms);
   const effectiveKps = Math.min(250, 1000 / effectiveInterval);
 
+  const presetOptions = [
+    { value: "mechanical" as AnimPreset, label: "Mechanical" },
+    { value: "pulse" as AnimPreset, label: "Pulse" },
+    { value: "flat" as AnimPreset, label: "Flat" },
+    { value: "off" as AnimPreset, label: "Off" },
+  ];
+
+  const stopOptions = [
+    { value: "unlimited" as StopCondition["kind"], label: strings.unlimited },
+    { value: "click_count" as StopCondition["kind"], label: strings.clickCount },
+    { value: "duration_secs" as StopCondition["kind"], label: strings.durationSecs },
+  ];
+
   return (
     <div className="kbd-split">
-      <section className="kbd-stage-well">
-        <div className="stage-header">
-          <div className="row-inline">
-            <span className="section-title">{strings.tabKeyboard}</span>
-            <span className="section-hint">{strings.kbdHint}</span>
+      {show3dKeyboard ? (
+        <section className="kbd-stage-well">
+          <div className="stage-header">
+            <div className="row-inline">
+              <span className="section-title">{strings.tabKeyboard}</span>
+              <span className="section-hint">{strings.kbdHint}</span>
+            </div>
+            <div className="row-inline">
+              <span className="keycap-pill">{config.target_label}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onTestKey(config.target_vk, config.target_label)}
+              >
+                {strings.test}
+              </button>
+              <MonoSelect
+                compact
+                align="right"
+                ariaLabel={strings.animPreset}
+                value={animPreset}
+                options={presetOptions}
+                onChange={onChangePreset}
+              />
+              <MonoTooltip text={strings.show3dKeyboard} placement="bottom">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 25, height: 25 }}
+                  aria-label={strings.show3dKeyboard}
+                  onClick={onToggle3dKeyboard}
+                >
+                  <EyeOff size={13} strokeWidth={1.75} />
+                </button>
+              </MonoTooltip>
+            </div>
           </div>
-          <div className="row-inline">
-            <span className="keycap-pill">{config.target_label}</span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onTestKey(config.target_vk, config.target_label)}
-            >
-              {strings.test}
-            </button>
-            <select
-              className="select"
-              style={{ height: 25, fontSize: 11 }}
-              aria-label={strings.animPreset}
-              value={animPreset}
-              onChange={(e) => onChangePreset(e.target.value as AnimPreset)}
-            >
-              <option value="mechanical">Mechanical</option>
-              <option value="pulse">Pulse</option>
-              <option value="flat">Flat</option>
-              <option value="off">Off</option>
-            </select>
-          </div>
-        </div>
 
-        <Keyboard3DStage
-          selectedVk={config.target_vk}
-          pressedVk={pressedVk}
-          animPreset={animPreset}
-          animIntensity={animIntensity}
-          animSpeed={animSpeed}
-          onSelectKey={(vk, label) => {
-            onChange({ ...config, target_vk: vk, target_label: label });
-            onTestKey(vk, label);
-          }}
-        />
-      </section>
+          <Keyboard3DStage
+            selectedVk={config.target_vk}
+            pressedVk={pressedVk}
+            animPreset={animPreset}
+            animIntensity={animIntensity}
+            animSpeed={animSpeed}
+            onSelectKey={(vk, label) => {
+              onChange({ ...config, target_vk: vk, target_label: label });
+              onTestKey(vk, label);
+            }}
+          />
+        </section>
+      ) : (
+        <div className="mouse-compact-header">
+          <div className="row-inline" style={{ gap: 16 }}>
+            <span className="section-title">{strings.tabKeyboard}</span>
+            <span className="keycap-pill">{config.target_label}</span>
+          </div>
+          <button type="button" className="btn btn-sm" onClick={onToggle3dKeyboard}>
+            <Eye size={12} strokeWidth={1.75} />
+            <span>{strings.show3dKeyboard}</span>
+          </button>
+        </div>
+      )}
 
       <section className="kbd-deck-grid">
         <div className="kbd-deck-col">
@@ -126,18 +168,15 @@ export function KeyboardTab({
 
           <div className="row">
             <span className="section-hint">{strings.dwell}</span>
-            <div className="row-inline">
-              <input
-                type="number"
-                className="input input-num"
-                style={{ width: 64 }}
-                min={1}
-                max={5000}
-                value={config.dwell_ms}
-                onChange={(e) => onChange({ ...config, dwell_ms: Math.max(1, Number(e.target.value) || 1) })}
-              />
-              <span className="telemetry-sub">MS</span>
-            </div>
+            <MonoStepper
+              ariaLabel="Key dwell ms"
+              min={1}
+              max={5000}
+              unit="MS"
+              width={106}
+              value={config.dwell_ms}
+              onChange={(dwell_ms) => onChange({ ...config, dwell_ms })}
+            />
           </div>
         </div>
 
@@ -159,15 +198,13 @@ export function KeyboardTab({
             </div>
           </div>
 
-          <div className="row" style={{ gap: 8 }}>
-            <input
-              type="range"
-              className="range"
+          <div className="row" style={{ gap: 10 }}>
+            <MonoSlider
+              ariaLabel={strings.clickCadence}
               min={config.rate_mode === "cps" ? 1 : 5}
               max={config.rate_mode === "cps" ? 60 : 1000}
               value={config.rate_mode === "cps" ? Math.round(config.kps) : config.interval_ms}
-              onChange={(e) => {
-                const v = Number(e.target.value);
+              onChange={(v) => {
                 if (config.rate_mode === "cps") {
                   onChange({ ...config, kps: v, interval_ms: Math.max(1, Math.round(1000 / v)) });
                 } else {
@@ -181,38 +218,33 @@ export function KeyboardTab({
           </div>
 
           <div className="row">
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={config.jitter_enabled}
-                onChange={(e) => onChange({ ...config, jitter_enabled: e.target.checked })}
-              />
-              <span>Jitter</span>
-            </label>
-            <div className="row-inline">
-              <span className="telemetry-sub">+/-</span>
-              <input
-                type="number"
-                className="input input-num"
-                style={{ width: 58 }}
-                min={0}
-                max={2000}
-                disabled={!config.jitter_enabled}
-                value={config.jitter_ms}
-                onChange={(e) => onChange({ ...config, jitter_ms: Math.max(0, Number(e.target.value) || 0) })}
-              />
-              <span className="telemetry-sub">MS</span>
-            </div>
+            <ToggleSwitch
+              checked={config.jitter_enabled}
+              onChange={(jitter_enabled) => onChange({ ...config, jitter_enabled })}
+              label="Jitter"
+            />
+            <MonoStepper
+              ariaLabel="Keyboard jitter ms"
+              min={0}
+              max={2000}
+              unit="MS"
+              width={98}
+              disabled={!config.jitter_enabled}
+              value={config.jitter_ms}
+              onChange={(jitter_ms) => onChange({ ...config, jitter_ms })}
+            />
           </div>
 
           <div className="row">
             <span className="section-hint">{strings.stopCondition}</span>
-            <select
-              className="select"
-              style={{ height: 26, fontSize: 11 }}
+            <MonoSelect
+              compact
+              align="right"
+              minWidth={128}
+              ariaLabel={strings.stopCondition}
               value={config.stop_condition.kind}
-              onChange={(e) => {
-                const kind = e.target.value as StopCondition["kind"];
+              options={stopOptions}
+              onChange={(kind) => {
                 const next: StopCondition =
                   kind === "unlimited"
                     ? { kind: "unlimited" }
@@ -221,12 +253,9 @@ export function KeyboardTab({
                     : { kind: "duration_secs", value: 30 };
                 onChange({ ...config, stop_condition: next });
               }}
-            >
-              <option value="unlimited">{strings.unlimited}</option>
-              <option value="click_count">{strings.clickCount}</option>
-              <option value="duration_secs">{strings.durationSecs}</option>
-            </select>
+            />
           </div>
+
           {config.stop_condition.kind !== "unlimited" && (
             <div className="row">
               <span className="section-hint">
@@ -234,20 +263,17 @@ export function KeyboardTab({
                   ? strings.clickCount
                   : strings.durationSecs}
               </span>
-              <input
-                type="number"
-                className="input input-num"
-                style={{ width: 72 }}
+              <MonoStepper
+                ariaLabel="Keyboard limit value"
                 min={1}
+                max={1000000}
+                width={106}
                 value={config.stop_condition.value}
-                onChange={(e) => {
+                onChange={(value) => {
                   if (config.stop_condition.kind === "unlimited") return;
                   onChange({
                     ...config,
-                    stop_condition: {
-                      kind: config.stop_condition.kind,
-                      value: Math.max(1, Number(e.target.value) || 1),
-                    },
+                    stop_condition: { kind: config.stop_condition.kind, value },
                   });
                 }}
               />
@@ -302,9 +328,7 @@ export function KeyboardTab({
               ) : (
                 <Play size={14} strokeWidth={2} />
               )}
-              <span>
-                {telemetry.keyboard_running ? strings.stopKeys : strings.startKeys}
-              </span>
+              <span>{telemetry.keyboard_running ? strings.stopKeys : strings.startKeys}</span>
             </span>
             <span className="keycap-pill">{config.hotkey?.label ?? "--"}</span>
           </button>

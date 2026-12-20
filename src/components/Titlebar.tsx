@@ -19,8 +19,10 @@ import {
 } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
+import { bridge } from "../lib/tauriBridge";
 import type { Profile, TabId } from "../types/cadence";
 import { BrandMark } from "./BrandMark";
+import { MonoTooltip } from "./ui/MonoTooltip";
 
 interface TitlebarProps {
   activeTab: TabId;
@@ -98,12 +100,22 @@ export function Titlebar({
     setEditingId(null);
   }
 
+  function handleDragMouseDown(e: React.MouseEvent) {
+    if (e.button !== 0) return;
+    if (e.detail >= 2) {
+      // Never maximize / fullscreen on double-click.
+      e.preventDefault();
+      return;
+    }
+    void bridge.startDraggingMain();
+  }
+
   return (
     <header className="titlebar">
       <div className="titlebar-left">
-        <div className="brand" data-tauri-drag-region>
+        <div className="brand" onMouseDown={handleDragMouseDown}>
           <BrandMark />
-          <span data-tauri-drag-region>CADENCE</span>
+          <span>CADENCE</span>
         </div>
 
         <nav className="nav-tabs" aria-label="Main navigation">
@@ -125,7 +137,7 @@ export function Titlebar({
         </nav>
       </div>
 
-      <div className="titlebar-spacer" data-tauri-drag-region />
+      <div className="titlebar-spacer" onMouseDown={handleDragMouseDown} />
 
       <div className="titlebar-right">
         <div className="profile-menu-wrap" ref={wrapRef}>
@@ -215,7 +227,7 @@ export function Titlebar({
                               <button
                                 type="button"
                                 className="icon-btn"
-                                title={strings.rename}
+                                aria-label={strings.rename}
                                 onClick={() => {
                                   setEditingId(p.id);
                                   setEditingName(p.name);
@@ -226,7 +238,7 @@ export function Titlebar({
                               <button
                                 type="button"
                                 className="icon-btn"
-                                title={strings.duplicate}
+                                aria-label={strings.duplicate}
                                 onClick={() => onDuplicateProfile(p.id)}
                               >
                                 <Copy size={12} strokeWidth={1.75} />
@@ -235,7 +247,7 @@ export function Titlebar({
                                 <button
                                   type="button"
                                   className="icon-btn"
-                                  title={strings.delete}
+                                  aria-label={strings.delete}
                                   onClick={() => setConfirmDeleteId(p.id)}
                                 >
                                   <Trash2 size={12} strokeWidth={1.75} />
@@ -267,34 +279,38 @@ export function Titlebar({
           )}
         </div>
 
-        <button
-          type="button"
-          className="icon-btn"
-          data-active={alwaysOnTop}
-          title={strings.alwaysOnTop}
-          onClick={onToggleAlwaysOnTop}
-        >
-          {alwaysOnTop ? (
-            <Pin size={14} strokeWidth={1.75} />
-          ) : (
-            <PinOff size={14} strokeWidth={1.75} />
-          )}
-        </button>
+        <MonoTooltip text={strings.tipPin} placement="bottom">
+          <button
+            type="button"
+            className="icon-btn"
+            data-active={alwaysOnTop}
+            aria-label={strings.alwaysOnTop}
+            onClick={onToggleAlwaysOnTop}
+          >
+            {alwaysOnTop ? (
+              <Pin size={14} strokeWidth={1.75} />
+            ) : (
+              <PinOff size={14} strokeWidth={1.75} />
+            )}
+          </button>
+        </MonoTooltip>
+
+        <MonoTooltip text={strings.tipHud} placement="bottom">
+          <button
+            type="button"
+            className="icon-btn"
+            data-active={hudVisible}
+            aria-label={strings.toggleHud}
+            onClick={onToggleHud}
+          >
+            <PictureInPicture2 size={14} strokeWidth={1.75} />
+          </button>
+        </MonoTooltip>
 
         <button
           type="button"
           className="icon-btn"
-          data-active={hudVisible}
-          title={strings.toggleHud}
-          onClick={onToggleHud}
-        >
-          <PictureInPicture2 size={14} strokeWidth={1.75} />
-        </button>
-
-        <button
-          type="button"
-          className="icon-btn"
-          title={strings.minimize}
+          aria-label={strings.minimize}
           onClick={onMinimize}
         >
           <Minus size={14} strokeWidth={1.75} />
@@ -303,7 +319,7 @@ export function Titlebar({
         <button
           type="button"
           className="icon-btn icon-btn--close"
-          title={strings.close}
+          aria-label={strings.close}
           onClick={onClose}
         >
           <X size={14} strokeWidth={1.75} />

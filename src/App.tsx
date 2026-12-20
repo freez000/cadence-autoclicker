@@ -1,14 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Keyboard,
+  Mouse,
+  OctagonX,
+  PictureInPicture2,
+  Pin,
+  Settings2,
+} from "lucide-react";
 
 import { AutoClickerTab } from "./components/AutoClickerTab";
 import { GuiGuardBanner } from "./components/GuiGuardBanner";
-import { HudOverlay } from "./components/HudOverlay";
 import { KeyCaptureModal } from "./components/KeyCaptureModal";
 import { KeyboardTab } from "./components/KeyboardTab";
 import { MacroTab } from "./components/MacroTab";
 import { SettingsTab } from "./components/SettingsTab";
 import { StatusFooter } from "./components/StatusFooter";
 import { Titlebar } from "./components/Titlebar";
+import { ContextMenu, type ContextMenuItem } from "./components/ui/ContextMenu";
 import { t } from "./lib/i18n";
 import {
   bridge,
@@ -16,6 +24,7 @@ import {
   createDefaultStore,
   createDefaultTelemetry,
 } from "./lib/tauriBridge";
+import { domEventToVk } from "./lib/vkMap";
 import type {
   AnimPreset,
   AppConfigStore,
@@ -26,6 +35,10 @@ import type {
   TelemetrySnapshot,
   WindowEntry,
 } from "./types/cadence";
+
+const HudOverlay = lazy(() =>
+  import("./components/HudOverlay").then((m) => ({ default: m.HudOverlay }))
+);
 
 function findConflictSlot(
   store: AppConfigStore,
@@ -83,7 +96,11 @@ function applyBindingToSlot(
 export default function App() {
   const isHud = typeof window !== "undefined" && window.location.hash === "#hud";
   if (isHud) {
-    return <HudOverlay />;
+    return (
+      <Suspense fallback={null}>
+        <HudOverlay />
+      </Suspense>
+    );
   }
   return <MainWindow />;
 }
@@ -92,13 +109,18 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.1.0");
+  const [version, setVersion] = useState("0.2.0");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
   const [conflictLabel, setConflictLabel] = useState<string | null>(null);
   const [pressedButton, setPressedButton] = useState<MouseButtonKind | null>(null);
   const [pressedVk, setPressedVk] = useState<number | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number }>({
+    open: false,
+    x: 0,
+    y: 0,
+  });
 
   const storeRef = useRef(store);
   const captureRef = useRef(capture);
@@ -131,127 +153,199 @@ function MainWindow() {
   );
 
   const triggerVisualPulse = useCallback((kind: "mouse" | "key", code: string, vk: number | null) => {
+    if (storeRef.current.ui.anim_preset === "off") return;
     if (kind === "mouse") {
       const btn: MouseButtonKind =
         code === "right" ? "right" : code === "middle" ? "middle" : "left";
       setPressedButton(btn);
       if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
-      mousePulseTimer.current = window.setTimeout(() => setPressedButton(null), 110);
+      mousePulseTimer.current = window.setTimeout(() => setPressedButton(null), 115);
     } else if (vk !== null) {
       setPressedVk(vk);
       if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
-      keyPulseTimer.current = window.setTimeout(() => setPressedVk(null), 110);
+      keyPulseTimer.current = window.setTimeout(() => setPressedVk(null), 115);
     }
   }, []);
 
+  const applyCapturedBinding = useCallback(
+    (binding: HotkeyBinding) => {
+      const curCap = captureRef.current;
+      if (curCap.mode === "none" || curCap.mode === "pick_point") return;
+
+      const curStore = storeRef.current;
+      if (curCap.mode === "hotkey") {
+        if (curCap.slot.startsWith("macro_step:")) {
+          const stepId = curCap.slot.slice("macro_step:".length);
+          const profiles = curStore.profiles.map((p) => {
+            if (p.id !== curStore.active_profile_id) return p;
+            const macros = p.macro_config.macros.map((m) => {
+              if (m.id !== p.macro_config.active_macro_id) return m;
+              const steps = m.steps.map((s) =>
+                s.id === stepId &&
+                (s.type === "key_tap" || s.type === "key_down" || s.type === "key_up")
+                  ? { ...s, vk: binding.vk, label: binding.label }
+                  : s
+              );
+              return { ...m, steps };
+            });
+            return { ...p, macro_config: { ...p.macro_config, macros } };
+          });
+          persistStore({ ...curStore, profiles });
+        } else {
+          const conflict = findConflictSlot(curStore, curCap.slot, binding);
+          setConflictLabel(conflict);
+          persistStore(applyBindingToSlot(curStore, curCap.slot, binding));
+        }
+      } else if (curCap.mode === "target_key") {
+        const profiles = curStore.profiles.map((p) =>
+          p.id === curStore.active_profile_id
+            ? {
+                ...p,
+                keyboard: {
+                  ...p.keyboard,
+                  target_vk: binding.vk,
+                  target_label: binding.label,
+                },
+              }
+            : p
+        );
+        persistStore({ ...curStore, profiles });
+      }
+      captureRef.current = { mode: "none" };
+      setCapture({ mode: "none" });
+      void bridge.cancelCapture();
+    },
+    [persistStore]
+  );
+
+  // Block F11 / Alt+Enter fullscreen + optionally animate pressed keys live inside the GUI.
   useEffect(() => {
+    function onGlobalKeyDown(e: KeyboardEvent) {
+      if (e.key === "F11" || (e.altKey && e.key === "Enter")) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (captureRef.current.mode !== "none") return;
+      if (!storeRef.current.ui.live_gui_preview) return;
+      const mapped = domEventToVk(e);
+      if (mapped) {
+        triggerVisualPulse("key", mapped.label, mapped.vk);
+      }
+    }
+
+    function onGlobalMouseDown(e: MouseEvent) {
+      if (captureRef.current.mode !== "none") return;
+      if (!storeRef.current.ui.live_gui_preview) return;
+      const code = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
+      triggerVisualPulse("mouse", code, null);
+    }
+
+    window.addEventListener("keydown", onGlobalKeyDown, { capture: true });
+    window.addEventListener("mousedown", onGlobalMouseDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
+      window.removeEventListener("mousedown", onGlobalMouseDown, { capture: true });
+    };
+  }, [triggerVisualPulse]);
+
+  useEffect(() => {
+    let cancelled = false;
     let unsubs: Array<() => void> = [];
 
     void (async () => {
       const state = await bridge.getState();
+      if (cancelled) return;
       setStore(state.store);
       storeRef.current = state.store;
       setTelemetry(state.telemetry);
       setVersion(state.version);
 
-      unsubs = await Promise.all([
-        bridge.onTelemetry(setTelemetry),
-        bridge.onPulse((p) => triggerVisualPulse(p.kind, p.code, p.vk)),
+      const registered = await Promise.all([
+        bridge.onTelemetry((snap) => {
+          if (!cancelled) setTelemetry(snap);
+        }),
+        bridge.onPulse((p) => {
+          if (!cancelled) triggerVisualPulse(p.kind, p.code, p.vk);
+        }),
+        bridge.onLiveInput((p) => {
+          if (!cancelled && storeRef.current.ui.live_gui_preview) {
+            triggerVisualPulse(p.kind, p.code, p.vk);
+          }
+        }),
         bridge.onStoreUpdated((next) => {
-          setStore(next);
-          storeRef.current = next;
+          if (!cancelled) {
+            setStore(next);
+            storeRef.current = next;
+          }
         }),
         bridge.onCapturedBinding((binding) => {
-          const curCap = captureRef.current;
-          const curStore = storeRef.current;
-          if (curCap.mode === "hotkey") {
-            if (curCap.slot.startsWith("macro_step:")) {
-              const stepId = curCap.slot.slice("macro_step:".length);
-              const profiles = curStore.profiles.map((p) => {
-                if (p.id !== curStore.active_profile_id) return p;
-                const macros = p.macro_config.macros.map((m) => {
-                  if (m.id !== p.macro_config.active_macro_id) return m;
-                  const steps = m.steps.map((s) =>
-                    s.id === stepId &&
-                    (s.type === "key_tap" || s.type === "key_down" || s.type === "key_up")
-                      ? { ...s, vk: binding.vk, label: binding.label }
-                      : s
-                  );
-                  return { ...m, steps };
-                });
-                return { ...p, macro_config: { ...p.macro_config, macros } };
-              });
-              persistStore({ ...curStore, profiles });
-            } else {
-              const conflict = findConflictSlot(curStore, curCap.slot, binding);
-              setConflictLabel(conflict);
-              const next = applyBindingToSlot(curStore, curCap.slot, binding);
-              persistStore(next);
-            }
-          } else if (curCap.mode === "target_key") {
+          if (!cancelled) applyCapturedBinding(binding);
+        }),
+        bridge.onClearedBinding((slot) => {
+          if (!cancelled) {
+            persistStore(applyBindingToSlot(storeRef.current, slot, null));
+            captureRef.current = { mode: "none" };
+            setCapture({ mode: "none" });
+            setConflictLabel(null);
+          }
+        }),
+        bridge.onCapturedPoint((pt) => {
+          if (!cancelled) {
+            const curStore = storeRef.current;
             const profiles = curStore.profiles.map((p) =>
               p.id === curStore.active_profile_id
                 ? {
                     ...p,
-                    keyboard: {
-                      ...p.keyboard,
-                      target_vk: binding.vk,
-                      target_label: binding.label,
+                    mouse: {
+                      ...p.mouse,
+                      position_mode: { mode: "fixed" as const, x: pt.x, y: pt.y },
                     },
                   }
                 : p
             );
             persistStore({ ...curStore, profiles });
+            captureRef.current = { mode: "none" };
+            setCapture({ mode: "none" });
           }
-          setCapture({ mode: "none" });
-        }),
-        bridge.onClearedBinding((slot) => {
-          const curStore = storeRef.current;
-          persistStore(applyBindingToSlot(curStore, slot, null));
-          setCapture({ mode: "none" });
-          setConflictLabel(null);
-        }),
-        bridge.onCapturedPoint((pt) => {
-          const curStore = storeRef.current;
-          const profiles = curStore.profiles.map((p) =>
-            p.id === curStore.active_profile_id
-              ? {
-                  ...p,
-                  mouse: {
-                    ...p.mouse,
-                    position_mode: { mode: "fixed" as const, x: pt.x, y: pt.y },
-                  },
-                }
-              : p
-          );
-          persistStore({ ...curStore, profiles });
-          setCapture({ mode: "none" });
         }),
         bridge.onCaptureCancelled(() => {
-          setCapture({ mode: "none" });
-          setConflictLabel(null);
+          if (!cancelled) {
+            captureRef.current = { mode: "none" };
+            setCapture({ mode: "none" });
+            setConflictLabel(null);
+          }
         }),
       ]);
+
+      if (cancelled) {
+        registered.forEach((fn) => fn());
+      } else {
+        unsubs = registered;
+      }
     })();
 
     return () => {
+      cancelled = true;
       unsubs.forEach((fn) => fn());
       if (flashTimer.current) window.clearTimeout(flashTimer.current);
       if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
       if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
     };
-  }, [persistStore, triggerVisualPulse]);
+  }, [applyCapturedBinding, persistStore, triggerVisualPulse]);
 
   const startCapture = useCallback((req: CaptureRequest) => {
     setConflictLabel(null);
+    captureRef.current = req;
     setCapture(req);
-    void bridge.startCapture(req);
+    void bridge.startCapture(req).catch(() => {});
   }, []);
 
   const cancelCapture = useCallback(() => {
+    captureRef.current = { mode: "none" };
     setCapture({ mode: "none" });
     setConflictLabel(null);
-    void bridge.cancelCapture();
+    void bridge.cancelCapture().catch(() => {});
   }, []);
 
   const clearCurrentCapture = useCallback(() => {
@@ -333,8 +427,65 @@ function MainWindow() {
     void bridge.listOpenWindows().then(setWindows);
   }, []);
 
+  const contextItems: ContextMenuItem[] = [
+    {
+      id: "ctx-mouse",
+      label: telemetry.mouse_running ? strings.stopClicking : strings.startClicking,
+      shortcut: activeProfile.mouse.hotkey?.label,
+      icon: Mouse,
+      onSelect: () => void bridge.toggleModule("mouse").then(setTelemetry),
+    },
+    {
+      id: "ctx-kbd",
+      label: telemetry.keyboard_running ? strings.stopKeys : strings.startKeys,
+      shortcut: activeProfile.keyboard.hotkey?.label,
+      icon: Keyboard,
+      onSelect: () => void bridge.toggleModule("keyboard").then(setTelemetry),
+    },
+    {
+      id: "ctx-panic",
+      label: strings.panicStop,
+      shortcut: store.ui.panic_hotkey?.label,
+      icon: OctagonX,
+      onSelect: () => void bridge.stopAll().then(setTelemetry),
+    },
+    { id: "ctx-sep-1", label: "", separator: true, onSelect: () => {} },
+    {
+      id: "ctx-hud",
+      label: strings.toggleHud,
+      icon: PictureInPicture2,
+      onSelect: () => {
+        const hud = { ...store.ui.hud, visible: !store.ui.hud.visible };
+        setStore((s) => ({ ...s, ui: { ...s.ui, hud } }));
+        void bridge.applyHudSettings(hud);
+      },
+    },
+    {
+      id: "ctx-pin",
+      label: strings.alwaysOnTop,
+      icon: Pin,
+      onSelect: () => {
+        const next = !store.ui.always_on_top;
+        setStore((s) => ({ ...s, ui: { ...s.ui, always_on_top: next } }));
+        void bridge.setAlwaysOnTop(next);
+      },
+    },
+    {
+      id: "ctx-settings",
+      label: strings.tabSettings,
+      icon: Settings2,
+      onSelect: () => setActiveTab("settings"),
+    },
+  ];
+
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setCtxMenu({ open: true, x: e.clientX, y: e.clientY });
+      }}
+    >
       <Titlebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -363,18 +514,29 @@ function MainWindow() {
         strings={strings}
       />
 
-      <GuiGuardBanner guard={telemetry.guard} strings={strings} />
+      <GuiGuardBanner
+        guard={telemetry.guard}
+        warning={telemetry.uipi_warning}
+        strings={strings}
+      />
 
       <main className="workspace">
         {activeTab === "mouse" && (
           <AutoClickerTab
             config={activeProfile.mouse}
             telemetry={telemetry}
+            show3dMouse={store.ui.show_3d_mouse}
             animPreset={store.ui.anim_preset}
             animIntensity={store.ui.anim_intensity}
             animSpeed={store.ui.anim_speed}
             pressedButton={pressedButton}
             onChange={(mouse) => updateActiveProfile((p) => ({ ...p, mouse }))}
+            onToggle3dMouse={() =>
+              persistStore({
+                ...store,
+                ui: { ...store.ui, show_3d_mouse: !store.ui.show_3d_mouse },
+              })
+            }
             onChangePreset={changePreset}
             onTestButton={(btn) => {
               triggerVisualPulse("mouse", btn, null);
@@ -391,11 +553,18 @@ function MainWindow() {
           <KeyboardTab
             config={activeProfile.keyboard}
             telemetry={telemetry}
+            show3dKeyboard={store.ui.show_3d_keyboard}
             animPreset={store.ui.anim_preset}
             animIntensity={store.ui.anim_intensity}
             animSpeed={store.ui.anim_speed}
             pressedVk={pressedVk}
             onChange={(keyboard) => updateActiveProfile((p) => ({ ...p, keyboard }))}
+            onToggle3dKeyboard={() =>
+              persistStore({
+                ...store,
+                ui: { ...store.ui, show_3d_keyboard: !store.ui.show_3d_keyboard },
+              })
+            }
             onChangePreset={changePreset}
             onTestKey={(vk, label) => {
               triggerVisualPulse("key", label, vk);
@@ -412,11 +581,6 @@ function MainWindow() {
           <MacroTab
             config={activeProfile.macro_config}
             telemetry={telemetry}
-            animPreset={store.ui.anim_preset}
-            animIntensity={store.ui.anim_intensity}
-            animSpeed={store.ui.anim_speed}
-            pressedButton={pressedButton}
-            pressedVk={pressedVk}
             onChange={(macro_config) =>
               updateActiveProfile((p) => ({ ...p, macro_config }))
             }
@@ -437,10 +601,6 @@ function MainWindow() {
             onStartCaptureStepKey={(stepId) =>
               startCapture({ mode: "hotkey", slot: `macro_step:${stepId}` })
             }
-            onTestPulse={(kind, code, vk) => {
-              triggerVisualPulse(kind, code, vk);
-              void bridge.testPulse(kind, code, vk);
-            }}
             strings={strings}
           />
         )}
@@ -476,8 +636,32 @@ function MainWindow() {
 
       <StatusFooter
         telemetry={telemetry}
+        targetWindow={activeProfile.target_window}
+        windows={windows}
         panicHotkey={store.ui.panic_hotkey}
         version={version}
+        onRefreshWindows={refreshWindows}
+        onSelectTargetWindow={(win) => {
+          updateActiveProfile((p) => ({
+            ...p,
+            target_window: win
+              ? {
+                  ...p.target_window,
+                  enabled: true,
+                  hwnd: win.hwnd,
+                  process_name: win.process_name,
+                  title_contains: win.title,
+                }
+              : {
+                  ...p.target_window,
+                  enabled: false,
+                  hwnd: null,
+                  process_name: null,
+                  title_contains: null,
+                },
+          }));
+        }}
+        onCapturePanicHotkey={() => startCapture({ mode: "hotkey", slot: "panic" })}
         strings={strings}
       />
 
@@ -486,7 +670,16 @@ function MainWindow() {
         conflictLabel={conflictLabel}
         onCancel={cancelCapture}
         onClear={clearCurrentCapture}
+        onDomCapture={applyCapturedBinding}
         strings={strings}
+      />
+
+      <ContextMenu
+        open={ctxMenu.open}
+        x={ctxMenu.x}
+        y={ctxMenu.y}
+        items={contextItems}
+        onClose={() => setCtxMenu((m) => ({ ...m, open: false }))}
       />
     </div>
   );

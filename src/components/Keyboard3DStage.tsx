@@ -6,10 +6,15 @@ import {
   ArrowUp,
   CornerDownLeft,
   Delete,
-  Space,
+  Menu,
 } from "lucide-react";
 
-import { KEYBOARD_75_ROWS, type KeycapDef } from "../lib/keyboardLayout";
+import {
+  FULL_MAIN_ROWS,
+  FULL_NAV_KEYS,
+  FULL_NUMPAD_KEYS,
+  type KeycapDef,
+} from "../lib/keyboardLayout";
 import type { AnimPreset } from "../types/cadence";
 
 interface Keyboard3DStageProps {
@@ -24,22 +29,67 @@ interface Keyboard3DStageProps {
 function renderLegend(k: KeycapDef) {
   switch (k.icon) {
     case "enter":
-      return <CornerDownLeft size={12} strokeWidth={1.75} />;
+      return <CornerDownLeft size={10} strokeWidth={1.75} />;
     case "backspace":
-      return <Delete size={12} strokeWidth={1.75} />;
-    case "space":
-      return <Space size={13} strokeWidth={1.75} />;
+      return <Delete size={10} strokeWidth={1.75} />;
+    case "menu":
+      return <Menu size={9} strokeWidth={1.75} />;
     case "up":
-      return <ArrowUp size={11} strokeWidth={1.75} />;
+      return <ArrowUp size={9} strokeWidth={2} />;
     case "down":
-      return <ArrowDown size={11} strokeWidth={1.75} />;
+      return <ArrowDown size={9} strokeWidth={2} />;
     case "left":
-      return <ArrowLeft size={11} strokeWidth={1.75} />;
+      return <ArrowLeft size={9} strokeWidth={2} />;
     case "right":
-      return <ArrowRight size={11} strokeWidth={1.75} />;
+      return <ArrowRight size={9} strokeWidth={2} />;
     default:
-      return k.label;
+      return (
+        <span className="key-legend-stack">
+          {k.subLabel && <span className="key-sub-legend">{k.subLabel}</span>}
+          <span>{k.label}</span>
+        </span>
+      );
   }
+}
+
+function KeycapButton({
+  k,
+  selectedVk,
+  pressedVk,
+  onSelectKey,
+}: {
+  k: KeycapDef;
+  selectedVk: number;
+  pressedVk: number | null;
+  onSelectKey: (vk: number, label: string) => void;
+}) {
+  const isSelected = selectedVk === k.vk && k.id !== "np-ent";
+  const isPressed = pressedVk === k.vk;
+  const style: CSSProperties = {};
+  if (k.units) style.gridColumn = `span ${k.units}`;
+  if (k.gridCol) style.gridColumn = k.gridCol;
+  if (k.gridRow) style.gridRow = k.gridRow;
+
+  return (
+    <button
+      type="button"
+      className={`key-well ${k.isFRow ? "key-well--frow" : ""} ${k.isMod ? "key-well--mod" : ""}`}
+      style={style}
+      data-selected={isSelected}
+      data-pressed={isPressed}
+      aria-label={k.ariaLabel}
+      aria-pressed={isSelected}
+      onClick={() => onSelectKey(k.vk, k.ariaLabel)}
+    >
+      <span className="key-skirt" aria-hidden="true" />
+      <span className="key-face">
+        <span className="key-crown">
+          <span className="key-legend">{renderLegend(k)}</span>
+          {isSelected && <span className="key-led" aria-hidden="true" />}
+        </span>
+      </span>
+    </button>
+  );
 }
 
 export function Keyboard3DStage({
@@ -56,37 +106,59 @@ export function Keyboard3DStage({
   } as CSSProperties;
 
   return (
-    <div
-      className="stage-3d"
-      data-anim-preset={animPreset}
-      style={stageStyle}
-    >
-      <div className="kbd-grid-75" role="group" aria-label="3D Mechanical Keyboard">
-        {KEYBOARD_75_ROWS.flat().map((k) => {
-          const isSelected = selectedVk === k.vk;
-          const isPressed = pressedVk === k.vk;
-          return (
-            <button
-              key={`${k.vk}-${k.label}`}
-              type="button"
-              className={`key-well ${k.isFRow ? "key-well--frow" : ""}`}
-              style={{ gridColumn: `span ${k.units}` }}
-              data-selected={isSelected}
-              data-pressed={isPressed}
-              aria-label={k.label}
-              aria-pressed={isSelected}
-              onClick={() => onSelectKey(k.vk, k.label)}
-            >
-              <span className="key-skirt" aria-hidden="true" />
-              <span className="key-face">
-                <span className="key-crown">
-                  <span className="key-legend">{renderLegend(k)}</span>
-                  {isSelected && <span className="key-led" aria-hidden="true" />}
-                </span>
-              </span>
-            </button>
-          );
-        })}
+    <div className="stage-3d" data-anim-preset={animPreset} style={stageStyle}>
+      <div className="kbd-chassis-full" role="group" aria-label="3D Mechanical Keyboard">
+        {/* Main 60-track ANSI Block */}
+        <div className="kbd-block kbd-block--main">
+          {FULL_MAIN_ROWS.flat().map((item) =>
+            "spacer" in item ? (
+              <span
+                key={item.id}
+                aria-hidden="true"
+                style={{ gridColumn: `span ${item.units ?? 1}` }}
+              />
+            ) : (
+              <KeycapButton
+                key={item.id}
+                k={item}
+                selectedVk={selectedVk}
+                pressedVk={pressedVk}
+                onSelectKey={onSelectKey}
+              />
+            )
+          )}
+        </div>
+
+        {/* Nav + Inverted-T Arrow Block */}
+        <div className="kbd-block kbd-block--nav">
+          {FULL_NAV_KEYS.map((k) => (
+            <KeycapButton
+              key={k.id}
+              k={k}
+              selectedVk={selectedVk}
+              pressedVk={pressedVk}
+              onSelectKey={onSelectKey}
+            />
+          ))}
+        </div>
+
+        {/* Full Numpad Block */}
+        <div className="kbd-block kbd-block--numpad">
+          <div className="kbd-status-leds" aria-hidden="true">
+            <span className="kbd-led-pip" />
+            <span className="kbd-led-pip" />
+            <span className="kbd-led-pip" />
+          </div>
+          {FULL_NUMPAD_KEYS.map((k) => (
+            <KeycapButton
+              key={k.id}
+              k={k}
+              selectedVk={selectedVk}
+              pressedVk={pressedVk}
+              onSelectKey={onSelectKey}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );

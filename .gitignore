@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Frontend build
+dist/
+.vite/
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / temporary
+.vscode/
+*.tmp

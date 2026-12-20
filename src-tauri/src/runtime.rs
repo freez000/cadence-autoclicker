@@ -5,7 +5,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::bounded;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::core::engine::{
     execute_keyboard_tick, execute_macro_step, execute_mouse_tick, TickOutcome,
@@ -14,21 +14,27 @@ use crate::core::limits::LimitTracker;
 use crate::core::macro_recorder::MacroRecorder;
 use crate::core::safety::{OwnAppContext, SafetyPolicy};
 use crate::core::storage::ProfileStorage;
-use crate::core::timing::{compute_jittered_interval_ms, effective_interval_ms, XorShift64Rng};
+use crate::core::timing::{
+    compute_jittered_interval_ms, effective_interval_ms, vk_to_label, XorShift64Rng,
+};
 use crate::core::traits::{InputInjector, WindowInspector};
 use crate::core::trigger::{
     ModuleRunningFlags, RawInputEvent, TriggerAction, TriggerBindings, TriggerStateMachine,
 };
 use crate::models::{
-    AppConfigStore, CaptureRequest, GuardStatus, HotkeyBinding, InputPulse, KeyPressMode,
-    MacroRepeatMode, MacroStep, ModuleKind, MouseButtonKind, PositionMode, TelemetrySnapshot,
+    AppConfigStore, CaptureRequest, GuardStatus, HotkeyBinding, HudConfig, InputPulse,
+    KeyPressMode, MacroRepeatMode, MacroStep, ModuleKind, MouseButtonKind, PositionMode,
+    TelemetrySnapshot,
 };
 
 #[cfg(windows)]
 use crate::platform::{
     hooks::{GlobalHookThread, HOOK_MODE_CAPTURE_KEY, HOOK_MODE_NORMAL, HOOK_MODE_PICK_POINT},
-    hud_win32::{apply_hud_exstyles, compute_hud_position, hide_hud, show_hud_no_activate},
+    hud_win32::{
+        apply_hud_exstyles, compute_hud_position, extract_hwnd, show_hud_no_activate,
+    },
     input::Win32InputInjector,
+    reticle_win32::ReticleOverlay,
     timer::Win32TimerGuard,
     windows::Win32WindowInspector,
 };
@@ -127,12 +133,15 @@ pub struct CadenceRuntime {
     pub uipi_warning: Arc<Mutex<Option<String>>>,
     pub trigger_sm: Arc<Mutex<TriggerStateMachine>>,
     pub recorder: Arc<Mutex<MacroRecorder>>,
+    last_tray_tooltip: Mutex<String>,
     start_instant: Instant,
     mouse_worker: Mutex<Option<WorkerHandle>>,
     keyboard_worker: Mutex<Option<WorkerHandle>>,
     macro_worker: Mutex<Option<WorkerHandle>>,
     #[cfg(windows)]
     hook_thread: Mutex<Option<GlobalHookThread>>,
+    #[cfg(windows)]
+    reticle: Mutex<Option<ReticleOverlay>>,
     dispatcher_stop: Arc<AtomicBool>,
     dispatcher_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -143,6 +152,7 @@ impl CadenceRuntime {
         let own_ctx = OwnAppContext {
             own_pid: std::process::id(),
             own_hwnds: Vec::new(),
+            own_window_map: std::collections::HashMap::new(),
         };
 
         let rt = Arc::new(Self {
@@ -156,12 +166,15 @@ impl CadenceRuntime {
             uipi_warning: Arc::new(Mutex::new(None)),
             trigger_sm: Arc::new(Mutex::new(TriggerStateMachine::default())),
             recorder: Arc::new(Mutex::new(MacroRecorder::default())),
+            last_tray_tooltip: Mutex::new(String::new()),
             start_instant: Instant::now(),
             mouse_worker: Mutex::new(None),
             keyboard_worker: Mutex::new(None),
             macro_worker: Mutex::new(None),
             #[cfg(windows)]
             hook_thread: Mutex::new(None),
+            #[cfg(windows)]
+            reticle: Mutex::new(Some(ReticleOverlay::start())),
             dispatcher_stop: Arc::new(AtomicBool::new(false)),
             dispatcher_handle: Mutex::new(None),
         });
@@ -174,14 +187,14 @@ impl CadenceRuntime {
         self.start_instant.elapsed().as_millis() as u64
     }
 
-    pub fn register_own_hwnd(&self, hwnd: isize) {
-        if hwnd == 0 {
-            return;
-        }
+    pub fn set_own_hwnd(&self, label: &str, hwnd: isize) {
         let mut ctx = self.own_ctx.lock().unwrap_or_else(|p| p.into_inner());
-        if !ctx.own_hwnds.contains(&hwnd) {
-            ctx.own_hwnds.push(hwnd);
-        }
+        ctx.set_hwnd(label, hwnd);
+    }
+
+    pub fn remove_own_hwnd(&self, label: &str) {
+        let mut ctx = self.own_ctx.lock().unwrap_or_else(|p| p.into_inner());
+        ctx.remove_hwnd(label);
     }
 
     fn current_bindings(&self) -> TriggerBindings {
@@ -213,7 +226,8 @@ impl CadenceRuntime {
         {
             let own = self.own_ctx.lock().unwrap_or_else(|p| p.into_inner()).clone();
             let insp = Win32WindowInspector::new(own.own_pid);
-            SafetyPolicy::can_start_via_hotkey(insp.foreground_window().as_ref(), &own).is_err()
+            // Zero SendMessage / GetWindowTextW call — completely deadlock-free!
+            insp.is_own_foreground(&own.own_hwnds)
         }
         #[cfg(not(windows))]
         {
@@ -287,22 +301,37 @@ impl CadenceRuntime {
         let snap = self.snapshot();
         let _ = self.app.emit("cadence:telemetry", &snap);
 
-        if let Some(tray) = self.app.tray_by_id("main-tray") {
-            let tip = if snap.mouse_running || snap.keyboard_running || snap.macro_running {
-                format!("Cadence - Active ({})", snap.active_profile_name)
-            } else if snap.macro_recording {
-                "Cadence - Recording macro".to_string()
+        // Schedule tray tooltip asynchronously on the main thread (NON-BLOCKING)
+        // and ONLY when the tooltip text actually changes — eliminates Deadlock #1!
+        let tip = if snap.mouse_running || snap.keyboard_running || snap.macro_running {
+            format!("Cadence - Active ({})", snap.active_profile_name)
+        } else if snap.macro_recording {
+            "Cadence - Recording macro".to_string()
+        } else {
+            format!("Cadence - Idle ({})", snap.active_profile_name)
+        };
+        let changed = {
+            let mut prev = self.last_tray_tooltip.lock().unwrap_or_else(|p| p.into_inner());
+            if *prev != tip {
+                *prev = tip.clone();
+                true
             } else {
-                format!("Cadence - Idle ({})", snap.active_profile_name)
-            };
-            let _ = tray.set_tooltip(Some(tip));
+                false
+            }
+        };
+        if changed {
+            let app = self.app.clone();
+            let _ = self.app.run_on_main_thread(move || {
+                if let Some(tray) = app.tray_by_id("main-tray") {
+                    let _ = tray.set_tooltip(Some(tip));
+                }
+            });
         }
     }
 
     pub fn emit_pulse(&self, kind: &str, code: &str, vk: Option<u16>) {
         let now = self.now_ms();
         let last = self.counters.last_pulse_ms.load(Ordering::Relaxed);
-        // Throttle UI visual pulses to ~25 Hz so high-CPS loops stay near 0% CPU.
         if now.saturating_sub(last) < 40 {
             return;
         }
@@ -357,15 +386,44 @@ impl CadenceRuntime {
             let handle = thread::Builder::new()
                 .name("cadence-dispatcher".to_string())
                 .spawn(move || {
+                    let mut panic_was_down = false;
                     while !stop_flag.load(Ordering::Acquire) {
-                        match rx.recv_timeout(Duration::from_millis(120)) {
+                        match rx.recv_timeout(Duration::from_millis(80)) {
                             Ok(event) => rt.handle_raw_event(event),
                             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                                // Refresh GUI Guard indicator smoothly even while idle.
-                                let own_focused = rt.is_own_focused();
+                                // Backup Panic-Stop polling via GetAsyncKeyState so a running clicker
+                                // can ALWAYS be stopped even if WH_KEYBOARD_LL is blocked by AV/EDR.
                                 let any_running = rt.counters.mouse_running.load(Ordering::Relaxed)
                                     || rt.counters.keyboard_running.load(Ordering::Relaxed)
                                     || rt.counters.macro_running.load(Ordering::Relaxed);
+                                if any_running {
+                                    let panic_vk = rt
+                                        .store
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .ui
+                                        .panic_hotkey
+                                        .as_ref()
+                                        .filter(|h| !h.is_mouse)
+                                        .map(|h| h.vk);
+                                    if let Some(vk) = panic_vk {
+                                        let down = unsafe {
+                                            (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
+                                                vk as i32,
+                                            ) as u16
+                                                & 0x8000)
+                                                != 0
+                                        };
+                                        if down && !panic_was_down {
+                                            rt.stop_all();
+                                        }
+                                        panic_was_down = down;
+                                    }
+                                } else {
+                                    panic_was_down = false;
+                                }
+
+                                let own_focused = rt.is_own_focused();
                                 if own_focused && any_running {
                                     rt.set_guard(GuardStatus::OwnAppFocused);
                                 } else if !own_focused {
@@ -388,6 +446,59 @@ impl CadenceRuntime {
         let bindings = self.current_bindings();
         let running = self.running_flags();
         let own_focused = self.is_own_focused();
+        let capture_is_pick = {
+            let sm = self.trigger_sm.lock().unwrap_or_else(|p| p.into_inner());
+            matches!(sm.capture_mode(), CaptureRequest::PickPoint)
+        };
+
+        // Live reticle follows cursor smoothly during PickPoint mode.
+        #[cfg(windows)]
+        if capture_is_pick {
+            if let RawInputEvent::MouseMove { x, y } = event {
+                if let Some(ref ret) = *self.reticle.lock().unwrap_or_else(|p| p.into_inner()) {
+                    ret.show_at(x, y);
+                }
+                return;
+            }
+        }
+
+        // Live GUI hardware preview when enabled and user presses real keys/mouse buttons.
+        let preview_enabled = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ui
+            .live_gui_preview;
+        if preview_enabled && own_focused && !capture_is_pick {
+            match &event {
+                RawInputEvent::KeyDown { vk, .. } => {
+                    let _ = self.app.emit(
+                        "cadence:live-input",
+                        InputPulse {
+                            kind: "key".to_string(),
+                            code: vk_to_label(*vk),
+                            vk: Some(*vk),
+                        },
+                    );
+                }
+                RawInputEvent::MouseDown { button_vk, .. } => {
+                    let code = match *button_vk {
+                        0x02 => "right",
+                        0x04 => "middle",
+                        _ => "left",
+                    };
+                    let _ = self.app.emit(
+                        "cadence:live-input",
+                        InputPulse {
+                            kind: "mouse".to_string(),
+                            code: code.to_string(),
+                            vk: None,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
 
         // Feed macro recorder first if recording (ignoring the record hotkey itself).
         if running.macro_rec {
@@ -433,6 +544,7 @@ impl CadenceRuntime {
             }
             TriggerAction::CancelCapture => {
                 self.sync_hook_capture_mode();
+                self.sync_reticle();
                 let _ = self.app.emit("cadence:capture-cancelled", ());
                 self.emit_telemetry(true);
             }
@@ -458,12 +570,43 @@ impl CadenceRuntime {
         }
     }
 
+    pub fn sync_reticle(&self) {
+        #[cfg(windows)]
+        {
+            let (show, pos) = {
+                let s = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                let m = &s.active_profile().mouse;
+                match m.position_mode {
+                    PositionMode::Fixed { x, y } if m.show_fixed_reticle => (true, (x, y)),
+                    _ => (false, (0, 0)),
+                }
+            };
+            if let Some(ref ret) = *self.reticle.lock().unwrap_or_else(|p| p.into_inner()) {
+                if show {
+                    ret.show_at(pos.0, pos.1);
+                } else {
+                    ret.hide();
+                }
+            }
+        }
+    }
+
     pub fn start_capture(&self, req: CaptureRequest) {
+        let is_pick = matches!(req, CaptureRequest::PickPoint);
         {
             let mut sm = self.trigger_sm.lock().unwrap_or_else(|p| p.into_inner());
             sm.set_capture(req);
         }
         self.sync_hook_capture_mode();
+        #[cfg(windows)]
+        if is_pick {
+            let insp = Win32WindowInspector::new(std::process::id());
+            if let Some((x, y)) = insp.cursor_position() {
+                if let Some(ref ret) = *self.reticle.lock().unwrap_or_else(|p| p.into_inner()) {
+                    ret.show_at(x, y);
+                }
+            }
+        }
         self.emit_telemetry(true);
     }
 
@@ -473,6 +616,7 @@ impl CadenceRuntime {
             sm.set_capture(CaptureRequest::None);
         }
         self.sync_hook_capture_mode();
+        self.sync_reticle();
         self.emit_telemetry(true);
     }
 
@@ -550,6 +694,27 @@ impl CadenceRuntime {
         self.emit_telemetry(true);
     }
 
+    pub fn request_stop_all_nonblocking(&self) {
+        self.counters.mouse_running.store(false, Ordering::Release);
+        self.counters.keyboard_running.store(false, Ordering::Release);
+        self.counters.macro_running.store(false, Ordering::Release);
+        if let Ok(g) = self.mouse_worker.lock() {
+            if let Some(ref w) = *g {
+                w.request_stop();
+            }
+        }
+        if let Ok(g) = self.keyboard_worker.lock() {
+            if let Some(ref w) = *g {
+                w.request_stop();
+            }
+        }
+        if let Ok(g) = self.macro_worker.lock() {
+            if let Some(ref w) = *g {
+                w.request_stop();
+            }
+        }
+    }
+
     pub fn stop_module(&self, kind: ModuleKind) {
         match kind {
             ModuleKind::Mouse => {
@@ -589,6 +754,7 @@ impl CadenceRuntime {
     }
 
     pub fn stop_all(&self) {
+        self.request_stop_all_nonblocking();
         self.stop_module(ModuleKind::Mouse);
         self.stop_module(ModuleKind::Keyboard);
         self.stop_module(ModuleKind::Macro);
@@ -656,7 +822,6 @@ impl CadenceRuntime {
                                 }
                                 out
                             } else {
-                                // Still validate focus/guard while holding.
                                 let fg = inspector.foreground_window();
                                 let cw = match cfg.position_mode {
                                     PositionMode::FollowCursor => inspector
@@ -702,6 +867,10 @@ impl CadenceRuntime {
                     };
                     #[cfg(not(windows))]
                     let outcome = TickOutcome::Executed;
+
+                    if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                        break;
+                    }
 
                     match outcome {
                         TickOutcome::Executed => {
@@ -863,6 +1032,10 @@ impl CadenceRuntime {
                     #[cfg(not(windows))]
                     let outcome = TickOutcome::Executed;
 
+                    if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                        break;
+                    }
+
                     match outcome {
                         TickOutcome::Executed => {
                             rt.set_guard(GuardStatus::Clear);
@@ -983,6 +1156,10 @@ impl CadenceRuntime {
                         #[cfg(not(windows))]
                         let out = TickOutcome::Executed;
 
+                        if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                            break 'outer;
+                        }
+
                         match out {
                             TickOutcome::Executed => {
                                 rt.set_guard(GuardStatus::Clear);
@@ -1036,52 +1213,104 @@ impl CadenceRuntime {
         });
     }
 
-    pub fn apply_window_settings(&self) {
+    pub fn apply_window_settings(self: &Arc<Self>) {
         let ui = self
             .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .ui
             .clone();
-        if let Some(main_win) = self.app.get_webview_window("main") {
-            let _ = main_win.set_always_on_top(ui.always_on_top);
-        }
+        let app = self.app.clone();
+        let aot = ui.always_on_top;
+        let _ = self.app.run_on_main_thread(move || {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_always_on_top(aot);
+            }
+        });
         self.apply_hud(&ui.hud);
+        self.sync_reticle();
     }
 
-    pub fn apply_hud(&self, hud: &crate::models::HudConfig) {
-        let Some(hud_win) = self.app.get_webview_window("hud") else {
-            return;
-        };
-        let _ = hud_win.set_ignore_cursor_events(hud.click_through);
-        #[cfg(windows)]
-        {
-            apply_hud_exstyles(&hud_win);
-            if hud.visible {
+    /// Lazy-creates the HUD WebView2 window ONLY when `hud.visible == true`,
+    /// and destroys it immediately when hidden to reclaim ~35-55 MB RAM.
+    pub fn apply_hud(self: &Arc<Self>, hud: &HudConfig) {
+        let hud_cfg = hud.clone();
+        let rt = Arc::clone(self);
+        let app = self.app.clone();
+
+        let _ = self.app.run_on_main_thread(move || {
+            if !hud_cfg.visible {
+                rt.remove_own_hwnd("hud");
+                if let Some(existing) = app.get_webview_window("hud") {
+                    let _ = existing.destroy();
+                }
+                return;
+            }
+
+            let hud_win = match app.get_webview_window("hud") {
+                Some(w) => w,
+                None => match WebviewWindowBuilder::new(
+                    &app,
+                    "hud",
+                    WebviewUrl::App("index.html#hud".into()),
+                )
+                .title("Cadence HUD")
+                .inner_size(244.0, 92.0)
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .maximizable(false)
+                .focused(false)
+                .focusable(false)
+                .shadow(false)
+                .visible(false)
+                .build()
+                {
+                    Ok(w) => w,
+                    Err(_) => return,
+                },
+            };
+
+            let _ = hud_win.set_ignore_cursor_events(hud_cfg.click_through);
+            #[cfg(windows)]
+            {
+                // Apply WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW AFTER set_ignore_cursor_events
+                // so tao 0.38's GWL_EXSTYLE rewrite does not wipe them out.
+                apply_hud_exstyles(&hud_win);
+                if let Some(h) = extract_hwnd(&hud_win) {
+                    rt.set_own_hwnd("hud", h);
+                }
                 if let Some((x, y)) =
-                    compute_hud_position(&hud_win, hud.corner, hud.custom_x, hud.custom_y)
+                    compute_hud_position(&hud_win, hud_cfg.corner, hud_cfg.custom_x, hud_cfg.custom_y)
                 {
                     show_hud_no_activate(&hud_win, x, y);
                 } else {
                     show_hud_no_activate(&hud_win, 40, 40);
                 }
-            } else {
-                hide_hud(&hud_win);
             }
-        }
-        #[cfg(not(windows))]
-        {
-            if hud.visible {
+            #[cfg(not(windows))]
+            {
                 let _ = hud_win.show();
-            } else {
-                let _ = hud_win.hide();
             }
-        }
+        });
     }
 
     pub fn shutdown(&self) {
-        self.stop_all();
+        self.request_stop_all_nonblocking();
         self.dispatcher_stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        {
+            if let Ok(g) = self.hook_thread.lock() {
+                if let Some(ref ht) = *g {
+                    ht.request_stop();
+                }
+            }
+        }
+        self.stop_module(ModuleKind::Mouse);
+        self.stop_module(ModuleKind::Keyboard);
+        self.stop_module(ModuleKind::Macro);
         #[cfg(windows)]
         {
             let hook = self
@@ -1091,6 +1320,14 @@ impl CadenceRuntime {
                 .take();
             if let Some(mut ht) = hook {
                 ht.stop();
+            }
+            let ret = self
+                .reticle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(mut r) = ret {
+                r.shutdown();
             }
         }
         let handle = self

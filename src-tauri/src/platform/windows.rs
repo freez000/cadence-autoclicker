@@ -24,6 +24,26 @@ impl Win32WindowInspector {
         Self { own_pid }
     }
 
+    /// Lock-free, SendMessage-free check for whether our own app owns the foreground window.
+    /// NEVER calls GetWindowTextW on our own HWND (prevents Main-Thread WM_GETTEXT deadlocks).
+    pub fn is_own_foreground(&self, own_hwnds: &[isize]) -> bool {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let target = if root.0.is_null() { hwnd } else { root };
+        let root_raw = target.0 as usize as isize;
+        if own_hwnds.contains(&root_raw) {
+            return true;
+        }
+        let mut pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(target, Some(&mut pid));
+        }
+        self.own_pid != 0 && pid == self.own_pid
+    }
+
     fn read_title(hwnd: HWND) -> String {
         let len = unsafe { GetWindowTextLengthW(hwnd) };
         if len <= 0 {
@@ -88,7 +108,7 @@ impl Win32WindowInspector {
         hr.is_ok() && cloaked != 0
     }
 
-    fn resolve_root_info(hwnd: HWND) -> Option<WindowInfo> {
+    fn resolve_root_info(&self, hwnd: HWND) -> Option<WindowInfo> {
         if hwnd.0.is_null() {
             return None;
         }
@@ -100,6 +120,20 @@ impl Win32WindowInspector {
         unsafe {
             let _ = GetWindowThreadProcessId(target, Some(&mut pid));
         }
+
+        // CRITICAL: Never call GetWindowTextLengthW/GetWindowTextW on our own process's HWND.
+        // Win32 dispatches those as synchronous WM_GETTEXT SendMessage calls to our Main Thread,
+        // which deadlocks if the Main Thread is busy or waiting on a worker.
+        if pid == self.own_pid {
+            return Some(WindowInfo {
+                root_hwnd: target.0 as usize as isize,
+                root_pid: pid,
+                title: "Cadence".to_string(),
+                process_name: "cadence.exe".to_string(),
+                is_minimized: unsafe { IsIconic(target).as_bool() },
+            });
+        }
+
         Some(WindowInfo {
             root_hwnd: target.0 as usize as isize,
             root_pid: pid,
@@ -130,17 +164,17 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if Win32WindowInspector::is_cloaked(hwnd) {
         return BOOL(1);
     }
-    let title = Win32WindowInspector::read_title(hwnd);
-    if title.trim().is_empty() {
+    let mut pid: u32 = 0;
+    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == ctx.own_pid {
         return BOOL(1);
     }
     let class = Win32WindowInspector::read_class(hwnd);
     if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
         return BOOL(1);
     }
-    let mut pid: u32 = 0;
-    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == 0 || pid == ctx.own_pid {
+    let title = Win32WindowInspector::read_title(hwnd);
+    if title.trim().is_empty() {
         return BOOL(1);
     }
     let process_name = Win32WindowInspector::read_process_name(pid);
@@ -156,12 +190,12 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
 impl WindowInspector for Win32WindowInspector {
     fn foreground_window(&self) -> Option<WindowInfo> {
         let hwnd = unsafe { GetForegroundWindow() };
-        Self::resolve_root_info(hwnd)
+        self.resolve_root_info(hwnd)
     }
 
     fn window_at_point(&self, x: i32, y: i32) -> Option<WindowInfo> {
         let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
-        Self::resolve_root_info(hwnd)
+        self.resolve_root_info(hwnd)
     }
 
     fn cursor_position(&self) -> Option<(i32, i32)> {
@@ -181,7 +215,8 @@ impl WindowInspector for Win32WindowInspector {
         unsafe {
             let _ = EnumWindows(Some(enum_windows_cb), LPARAM(&mut ctx as *mut EnumCtx as isize));
         }
-        ctx.out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        ctx.out
+            .sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
         ctx.out
     }
 

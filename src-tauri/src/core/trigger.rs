@@ -99,6 +99,8 @@ impl Default for TriggerStateMachine {
 
 impl TriggerStateMachine {
     pub fn set_capture(&mut self, req: CaptureRequest) {
+        // Always clear stuck pressed-key state when entering/exiting capture mode.
+        self.pressed_keys.clear();
         self.capture = req;
     }
 
@@ -125,12 +127,7 @@ impl TriggerStateMachine {
                 shift,
                 ..
             } => {
-                // Ignore OS key auto-repeat when the physical key is already held.
-                if !self.pressed_keys.insert(*vk) {
-                    return TriggerAction::None;
-                }
-
-                // 1. Capture modes intercept input cleanly.
+                // 1. Capture modes ALWAYS intercept input first, even if a key was stuck.
                 match self.capture.clone() {
                     CaptureRequest::Hotkey { slot } => {
                         if *vk == 0x1B {
@@ -175,14 +172,26 @@ impl TriggerStateMachine {
                     CaptureRequest::None => {}
                 }
 
-                // 2. Panic Stop always wins, even if our own GUI is focused.
+                // 2. Panic Stop ALWAYS wins, even if stuck in pressed_keys, extra modifiers held, or GUI focused.
                 if let Some(ref panic) = bindings.panic_hotkey {
-                    if panic.matches_event(*vk, *ctrl, *alt, *shift, false) {
+                    let no_mods = !panic.ctrl && !panic.alt && !panic.shift;
+                    let matched = if no_mods {
+                        !panic.is_mouse && panic.vk == *vk
+                    } else {
+                        panic.matches_event(*vk, *ctrl, *alt, *shift, false)
+                    };
+                    if matched {
+                        self.pressed_keys.insert(*vk);
                         return TriggerAction::StopAll;
                     }
                 }
 
-                // 3. Macro record hotkey
+                // 3. Deduplicate OS key auto-repeat while a key is physically held down.
+                if !self.pressed_keys.insert(*vk) {
+                    return TriggerAction::None;
+                }
+
+                // 4. Macro record hotkey
                 if let Some(ref rec) = bindings.macro_record_hotkey {
                     if rec.matches_event(*vk, *ctrl, *alt, *shift, false) {
                         return if running.macro_rec {
@@ -660,5 +669,48 @@ mod tests {
             ),
             TriggerAction::Stop(ModuleKind::Mouse)
         );
+    }
+
+    #[test]
+    fn capture_works_even_if_key_was_stuck_in_pressed_keys() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let idle = ModuleRunningFlags::default();
+
+        // Simulate missed KeyUp on VK 'G' (0x47)
+        sm.process_event(&kd(0x47), &bindings, &idle, true);
+        // Entering capture must clear stuck state and accept 'G' immediately.
+        sm.set_capture(CaptureRequest::TargetKey);
+        assert_eq!(
+            sm.process_event(&kd(0x47), &bindings, &idle, true),
+            TriggerAction::CapturedBinding(HotkeyBinding::key(0x47, "G"))
+        );
+    }
+
+    #[test]
+    fn panic_stop_fires_with_extra_modifiers_and_even_if_stuck() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let running = ModuleRunningFlags {
+            keyboard: true,
+            ..Default::default()
+        };
+
+        // Simulate F12 pressed previously with no KeyUp
+        sm.process_event(&kd(0x7B), &bindings, &running, false);
+        // Pressing Ctrl+F12 while running must still trigger StopAll immediately.
+        let action = sm.process_event(
+            &RawInputEvent::KeyDown {
+                vk: 0x7B,
+                extended: false,
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            &bindings,
+            &running,
+            true,
+        );
+        assert_eq!(action, TriggerAction::StopAll);
     }
 }

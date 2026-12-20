@@ -314,6 +314,7 @@ mod tests {
         let own = OwnAppContext {
             own_pid: 1,
             own_hwnds: vec![10],
+            own_window_map: std::collections::HashMap::new(),
         };
         let cfg = MouseConfig {
             button: MouseButtonKind::Right,
@@ -359,6 +360,7 @@ mod tests {
         let own = OwnAppContext {
             own_pid: 1,
             own_hwnds: vec![10],
+            own_window_map: std::collections::HashMap::new(),
         };
         let out = execute_mouse_tick(
             &MouseConfig::default(),
@@ -388,6 +390,7 @@ mod tests {
         let own = OwnAppContext {
             own_pid: 1,
             own_hwnds: vec![10],
+            own_window_map: std::collections::HashMap::new(),
         };
         let mut slept = 0u64;
         let out = execute_keyboard_tick(

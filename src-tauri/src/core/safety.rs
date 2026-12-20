@@ -6,6 +6,27 @@ use super::traits::WindowInfo;
 pub struct OwnAppContext {
     pub own_pid: u32,
     pub own_hwnds: Vec<isize>,
+    pub own_window_map: std::collections::HashMap<String, isize>,
+}
+
+impl OwnAppContext {
+    pub fn set_hwnd(&mut self, label: impl Into<String>, hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        self.own_window_map.insert(label.into(), hwnd);
+        self.rebuild_list();
+    }
+
+    pub fn remove_hwnd(&mut self, label: &str) {
+        if self.own_window_map.remove(label).is_some() {
+            self.rebuild_list();
+        }
+    }
+
+    fn rebuild_list(&mut self) {
+        self.own_hwnds = self.own_window_map.values().copied().collect();
+    }
 }
 
 pub struct SafetyPolicy;
@@ -133,10 +154,14 @@ mod tests {
     use super::*;
 
     fn own_ctx() -> OwnAppContext {
-        OwnAppContext {
+        let mut ctx = OwnAppContext {
             own_pid: 4242,
-            own_hwnds: vec![1001, 1002],
-        }
+            own_hwnds: Vec::new(),
+            own_window_map: std::collections::HashMap::new(),
+        };
+        ctx.set_hwnd("main", 1001);
+        ctx.set_hwnd("hud", 1002);
+        ctx
     }
 
     fn win(hwnd: isize, pid: u32, proc_name: &str, title: &str) -> WindowInfo {
@@ -239,5 +264,14 @@ mod tests {
         let non_matching = win(7001, 1234, "editor.exe", "Calculator");
         assert!(SafetyPolicy::matches_target(&matching, &target));
         assert!(!SafetyPolicy::matches_target(&non_matching, &target));
+    }
+
+    #[test]
+    fn own_app_context_adds_and_removes_lazy_hud_hwnd() {
+        let mut own = own_ctx();
+        assert!(own.own_hwnds.contains(&1002));
+        own.remove_hwnd("hud");
+        assert!(!own.own_hwnds.contains(&1002));
+        assert!(own.own_hwnds.contains(&1001));
     }
 }

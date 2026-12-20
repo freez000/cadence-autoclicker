@@ -21,31 +21,47 @@ pub fn get_state(rt: State<'_, Arc<CadenceRuntime>>) -> FullAppState {
 }
 
 #[tauri::command]
-pub fn save_store(
+pub async fn save_store(
     mut store: AppConfigStore,
     rt: State<'_, Arc<CadenceRuntime>>,
 ) -> Result<AppConfigStore, String> {
-    store.sanitize();
-    ProfileStorage::save_atomic(&rt.config_path, &store)?;
-    {
-        let mut cur = rt.store.lock().unwrap_or_else(|p| p.into_inner());
-        *cur = store.clone();
-    }
-    rt.apply_window_settings();
-    let _ = rt.app.emit("cadence:store-updated", &store);
-    rt.emit_telemetry(true);
-    Ok(store)
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        store.sanitize();
+        ProfileStorage::save_atomic(&rt_arc.config_path, &store)?;
+        {
+            let mut cur = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            *cur = store.clone();
+        }
+        rt_arc.apply_window_settings();
+        let _ = rt_arc.app.emit("cadence:store-updated", &store);
+        rt_arc.emit_telemetry(true);
+        Ok(store)
+    })
+    .await
+    .map_err(|e| format!("save_store task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn toggle_module(module: ModuleKind, rt: State<'_, Arc<CadenceRuntime>>) -> TelemetrySnapshot {
-    rt.inner().toggle_module(module)
+pub async fn toggle_module(
+    module: ModuleKind,
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<TelemetrySnapshot, String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || rt_arc.toggle_module(module))
+        .await
+        .map_err(|e| format!("toggle_module failed: {}", e))
 }
 
 #[tauri::command]
-pub fn stop_all(rt: State<'_, Arc<CadenceRuntime>>) -> TelemetrySnapshot {
-    rt.stop_all();
-    rt.snapshot()
+pub async fn stop_all(rt: State<'_, Arc<CadenceRuntime>>) -> Result<TelemetrySnapshot, String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        rt_arc.stop_all();
+        rt_arc.snapshot()
+    })
+    .await
+    .map_err(|e| format!("stop_all failed: {}", e))
 }
 
 #[tauri::command]
@@ -72,67 +88,101 @@ pub fn start_macro_recording(rt: State<'_, Arc<CadenceRuntime>>) {
 }
 
 #[tauri::command]
-pub fn stop_macro_recording(rt: State<'_, Arc<CadenceRuntime>>) -> Vec<MacroStep> {
-    rt.stop_macro_recording()
+pub async fn stop_macro_recording(
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<Vec<MacroStep>, String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || rt_arc.stop_macro_recording())
+        .await
+        .map_err(|e| format!("stop_macro_recording failed: {}", e))
 }
 
 #[tauri::command]
-pub fn list_open_windows() -> Vec<WindowEntry> {
-    #[cfg(windows)]
-    {
-        crate::platform::windows::Win32WindowInspector::new(std::process::id()).list_windows()
-    }
-    #[cfg(not(windows))]
-    {
-        Vec::new()
-    }
+pub async fn list_open_windows() -> Result<Vec<WindowEntry>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(windows)]
+        {
+            crate::platform::windows::Win32WindowInspector::new(std::process::id()).list_windows()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    })
+    .await
+    .map_err(|e| format!("list_open_windows failed: {}", e))
 }
 
 #[tauri::command]
-pub fn apply_hud_settings(
+pub async fn apply_hud_settings(
     hud: HudConfig,
     rt: State<'_, Arc<CadenceRuntime>>,
 ) -> Result<(), String> {
-    let updated = {
-        let mut s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
-        s.ui.hud = hud.clone();
-        s.sanitize();
-        s.clone()
-    };
-    ProfileStorage::save_atomic(&rt.config_path, &updated)?;
-    rt.apply_hud(&updated.ui.hud);
-    let _ = rt.app.emit("cadence:store-updated", &updated);
-    Ok(())
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let updated = {
+            let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            s.ui.hud = hud;
+            s.sanitize();
+            s.clone()
+        };
+        ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;
+        rt_arc.apply_hud(&updated.ui.hud);
+        let _ = rt_arc.app.emit("cadence:store-updated", &updated);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("apply_hud_settings failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn save_hud_position(x: i32, y: i32, rt: State<'_, Arc<CadenceRuntime>>) -> Result<(), String> {
-    let updated = {
-        let mut s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
-        s.ui.hud.corner = HudCorner::Custom;
-        s.ui.hud.custom_x = Some(x);
-        s.ui.hud.custom_y = Some(y);
-        s.sanitize();
-        s.clone()
-    };
-    ProfileStorage::save_atomic(&rt.config_path, &updated)?;
-    let _ = rt.app.emit("cadence:store-updated", &updated);
-    Ok(())
+pub async fn save_hud_position(
+    x: i32,
+    y: i32,
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<(), String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let updated = {
+            let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            s.ui.hud.corner = HudCorner::Custom;
+            s.ui.hud.custom_x = Some(x);
+            s.ui.hud.custom_y = Some(y);
+            s.sanitize();
+            s.clone()
+        };
+        ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;
+        let _ = rt_arc.app.emit("cadence:store-updated", &updated);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("save_hud_position failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn set_always_on_top(enabled: bool, rt: State<'_, Arc<CadenceRuntime>>) -> Result<(), String> {
-    let updated = {
-        let mut s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
-        s.ui.always_on_top = enabled;
-        s.clone()
-    };
-    ProfileStorage::save_atomic(&rt.config_path, &updated)?;
-    if let Some(main_win) = rt.app.get_webview_window("main") {
-        let _ = main_win.set_always_on_top(enabled);
-    }
-    let _ = rt.app.emit("cadence:store-updated", &updated);
-    Ok(())
+pub async fn set_always_on_top(
+    enabled: bool,
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<(), String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let updated = {
+            let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            s.ui.always_on_top = enabled;
+            s.clone()
+        };
+        ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;
+        let app = rt_arc.app.clone();
+        let _ = rt_arc.app.run_on_main_thread(move || {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_always_on_top(enabled);
+            }
+        });
+        let _ = rt_arc.app.emit("cadence:store-updated", &updated);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("set_always_on_top failed: {}", e))?
 }
 
 #[tauri::command]
@@ -145,20 +195,25 @@ pub fn export_profile(
 }
 
 #[tauri::command]
-pub fn import_profile(
+pub async fn import_profile(
     json: String,
     rt: State<'_, Arc<CadenceRuntime>>,
 ) -> Result<AppConfigStore, String> {
-    let updated = {
-        let mut store = rt.store.lock().unwrap_or_else(|p| p.into_inner());
-        let new_id = format!("profile-{}", rt.now_ms());
-        ProfileStorage::import_profile_json(&mut store, &json, new_id)?;
-        store.clone()
-    };
-    ProfileStorage::save_atomic(&rt.config_path, &updated)?;
-    let _ = rt.app.emit("cadence:store-updated", &updated);
-    rt.emit_telemetry(true);
-    Ok(updated)
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let updated = {
+            let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            let new_id = format!("profile-{}", rt_arc.now_ms());
+            ProfileStorage::import_profile_json(&mut store, &json, new_id)?;
+            store.clone()
+        };
+        ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;
+        let _ = rt_arc.app.emit("cadence:store-updated", &updated);
+        rt_arc.emit_telemetry(true);
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| format!("import_profile failed: {}", e))?
 }
 
 #[tauri::command]

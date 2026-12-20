@@ -89,6 +89,10 @@ impl HotkeyBinding {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MouseConfig {
     pub button: MouseButtonKind,
@@ -99,6 +103,8 @@ pub struct MouseConfig {
     pub jitter_enabled: bool,
     pub jitter_ms: u64,
     pub position_mode: PositionMode,
+    #[serde(default = "default_true")]
+    pub show_fixed_reticle: bool,
     pub trigger_mode: TriggerMode,
     pub stop_condition: StopCondition,
     pub hotkey: Option<HotkeyBinding>,
@@ -115,6 +121,7 @@ impl Default for MouseConfig {
             jitter_enabled: false,
             jitter_ms: 8,
             position_mode: PositionMode::FollowCursor,
+            show_fixed_reticle: true,
             trigger_mode: TriggerMode::Toggle,
             stop_condition: StopCondition::Unlimited,
             hotkey: Some(HotkeyBinding::key(0x75, "F6")), // VK_F6
@@ -275,6 +282,12 @@ pub struct UiSettings {
     pub anim_preset: AnimPreset,
     pub anim_intensity: f64,
     pub anim_speed: f64,
+    #[serde(default = "default_true")]
+    pub show_3d_keyboard: bool,
+    #[serde(default)]
+    pub show_3d_mouse: bool,
+    #[serde(default = "default_true")]
+    pub live_gui_preview: bool,
     pub always_on_top: bool,
     pub minimize_to_tray: bool,
     pub language: String,
@@ -288,6 +301,9 @@ impl Default for UiSettings {
             anim_preset: AnimPreset::Mechanical,
             anim_intensity: 1.0,
             anim_speed: 1.0,
+            show_3d_keyboard: true,
+            show_3d_mouse: false,
+            live_gui_preview: true,
             always_on_top: false,
             minimize_to_tray: true,
             language: "fr".to_string(),

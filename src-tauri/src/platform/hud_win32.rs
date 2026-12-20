@@ -5,8 +5,8 @@ use tauri::WebviewWindow;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::models::HudCorner;
@@ -19,6 +19,8 @@ pub fn extract_hwnd(window: &WebviewWindow) -> Option<isize> {
     }
 }
 
+/// Must be called on the main thread AFTER any `set_ignore_cursor_events` call because
+/// tao 0.38 overwrites `GWL_EXSTYLE` when mutating window flags.
 pub fn apply_hud_exstyles(window: &WebviewWindow) {
     let Some(raw) = extract_hwnd(window) else {
         return;
@@ -30,6 +32,15 @@ pub fn apply_hud_exstyles(window: &WebviewWindow) {
             hwnd,
             GWL_EXSTYLE,
             ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         );
     }
 }

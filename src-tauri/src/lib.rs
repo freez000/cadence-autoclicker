@@ -26,23 +26,15 @@ pub fn run() {
 
             let rt = CadenceRuntime::new(app.handle().clone(), config_path);
 
-            // Register both main and hud root HWNDs for WebView2-safe anti-self-click protection.
+            // Register main root HWND for WebView2-safe anti-self-click protection.
+            // The lazy HUD window registers/unregisters itself on create/destroy.
             #[cfg(windows)]
-            {
-                if let Some(main_win) = app.get_webview_window("main") {
-                    if let Some(h) = crate::platform::hud_win32::extract_hwnd(&main_win) {
-                        rt.register_own_hwnd(h);
-                    }
-                }
-                if let Some(hud_win) = app.get_webview_window("hud") {
-                    crate::platform::hud_win32::apply_hud_exstyles(&hud_win);
-                    if let Some(h) = crate::platform::hud_win32::extract_hwnd(&hud_win) {
-                        rt.register_own_hwnd(h);
-                    }
+            if let Some(main_win) = app.get_webview_window("main") {
+                if let Some(h) = crate::platform::hud_win32::extract_hwnd(&main_win) {
+                    rt.set_own_hwnd("main", h);
                 }
             }
 
-            // Build System Tray icon & context menu (zero emojis).
             let toggle_item =
                 MenuItemBuilder::with_id("toggle_mouse", "Start / Stop Mouse").build(app)?;
             let stop_all_item = MenuItemBuilder::with_id("stop_all", "Panic Stop All").build(app)?;
@@ -71,11 +63,15 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
-                    let rt = app.state::<Arc<CadenceRuntime>>();
+                    let rt_arc = Arc::clone(app.state::<Arc<CadenceRuntime>>().inner());
                     match event.id().as_ref() {
                         "quit" => {
-                            rt.shutdown();
-                            app.exit(0);
+                            let app_handle = app.clone();
+                            rt_arc.request_stop_all_nonblocking();
+                            std::thread::spawn(move || {
+                                rt_arc.shutdown();
+                                app_handle.exit(0);
+                            });
                         }
                         "show_main" => {
                             if let Some(w) = app.get_webview_window("main") {
@@ -85,20 +81,28 @@ pub fn run() {
                             }
                         }
                         "toggle_mouse" => {
-                            let _ = rt.inner().toggle_module(ModuleKind::Mouse);
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let _ = rt_arc.toggle_module(ModuleKind::Mouse);
+                            });
                         }
                         "stop_all" => {
-                            rt.stop_all();
+                            rt_arc.request_stop_all_nonblocking();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                rt_arc.stop_all();
+                            });
                         }
                         "toggle_hud" => {
-                            let updated = {
-                                let mut s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
-                                s.ui.hud.visible = !s.ui.hud.visible;
-                                s.clone()
-                            };
-                            let _ = ProfileStorage::save_atomic(&rt.config_path, &updated);
-                            rt.apply_hud(&updated.ui.hud);
-                            let _ = app.emit("cadence:store-updated", &updated);
+                            let app_handle = app.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                let updated = {
+                                    let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+                                    s.ui.hud.visible = !s.ui.hud.visible;
+                                    s.clone()
+                                };
+                                let _ = ProfileStorage::save_atomic(&rt_arc.config_path, &updated);
+                                rt_arc.apply_hud(&updated.ui.hud);
+                                let _ = app_handle.emit("cadence:store-updated", &updated);
+                            });
                         }
                         _ => {}
                     }
@@ -125,22 +129,34 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    let minimize_to_tray = window
-                        .app_handle()
-                        .try_state::<Arc<CadenceRuntime>>()
-                        .map(|rt| {
-                            rt.store
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .ui
-                                .minimize_to_tray
-                        })
-                        .unwrap_or(false);
-                    if minimize_to_tray {
-                        api.prevent_close();
-                        let _ = window.hide();
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        let minimize_to_tray = window
+                            .app_handle()
+                            .try_state::<Arc<CadenceRuntime>>()
+                            .map(|rt| {
+                                rt.store
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .ui
+                                    .minimize_to_tray
+                            })
+                            .unwrap_or(false);
+                        if minimize_to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
                     }
+                    WindowEvent::Resized(_) => {
+                        // Belt-and-suspenders guard: main window must never stay maximized/fullscreen.
+                        if window.is_maximized().unwrap_or(false) {
+                            let _ = window.unmaximize();
+                        }
+                        if window.is_fullscreen().unwrap_or(false) {
+                            let _ = window.set_fullscreen(false);
+                        }
+                    }
+                    _ => {}
                 }
             }
         })
@@ -168,6 +184,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             if let Some(rt) = app_handle.try_state::<Arc<CadenceRuntime>>() {
+                rt.request_stop_all_nonblocking();
                 rt.shutdown();
             }
         }

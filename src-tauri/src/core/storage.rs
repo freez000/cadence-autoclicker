@@ -177,4 +177,42 @@ mod tests {
         assert_eq!(store.ui.language, "fr");
         assert_eq!(store.ui.anim_speed, 1.0);
     }
+
+    #[test]
+    fn v01_defaults_and_backward_compat_deserialize() {
+        let d = AppConfigStore::default();
+        assert!(!d.ui.show_3d_mouse, "3D mouse must default OFF");
+        assert!(d.ui.show_3d_keyboard, "3D keyboard must default ON");
+        assert!(d.ui.live_gui_preview, "live GUI preview must default ON");
+        assert!(d.profiles[0].mouse.show_fixed_reticle, "fixed reticle must default ON");
+
+        // Ensure v0.1.0 profiles.json without the new fields deserializes cleanly.
+        let v01_json = serde_json::json!({
+            "version": 1,
+            "active_profile_id": "default",
+            "profiles": [{
+                "id": "default",
+                "name": "Default",
+                "mouse": {
+                    "button": "left", "click_kind": "single", "rate_mode": "cps",
+                    "cps": 12.0, "interval_ms": 83, "jitter_enabled": false, "jitter_ms": 8,
+                    "position_mode": { "mode": "follow_cursor" }, "trigger_mode": "toggle",
+                    "stop_condition": { "kind": "unlimited" }, "hotkey": null
+                },
+                "keyboard": d.profiles[0].keyboard,
+                "macro_config": d.profiles[0].macro_config,
+                "target_window": d.profiles[0].target_window
+            }],
+            "ui": {
+                "anim_preset": "mechanical", "anim_intensity": 1.0, "anim_speed": 1.0,
+                "always_on_top": false, "minimize_to_tray": true, "language": "fr",
+                "hud": d.ui.hud, "panic_hotkey": null
+            }
+        });
+        let loaded: AppConfigStore = serde_json::from_value(v01_json).expect("v0.1 compat");
+        assert!(loaded.ui.show_3d_keyboard);
+        assert!(!loaded.ui.show_3d_mouse);
+        assert!(loaded.ui.live_gui_preview);
+        assert!(loaded.profiles[0].mouse.show_fixed_reticle);
+    }
 }

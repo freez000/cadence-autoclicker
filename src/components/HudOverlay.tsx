@@ -73,6 +73,10 @@ export function HudOverlay() {
           className="hud-badge"
           data-state={isGuard ? "guard" : anyRunning ? "active" : "idle"}
         >
+          <span
+            className="beacon"
+            data-state={isGuard ? "paused" : anyRunning ? "active" : "idle"}
+          />
           {isGuard ? (
             <>
               <ShieldAlert size={9} strokeWidth={2} />

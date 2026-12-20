@@ -246,7 +246,7 @@ export function Titlebar({
                               {profiles.length > 1 && (
                                 <button
                                   type="button"
-                                  className="icon-btn"
+                                  className="icon-btn icon-btn--danger"
                                   aria-label={strings.delete}
                                   onClick={() => setConfirmDeleteId(p.id)}
                                 >

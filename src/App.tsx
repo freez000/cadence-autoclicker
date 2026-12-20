@@ -109,13 +109,14 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.2.0");
+  const [version, setVersion] = useState("0.3.0");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
   const [conflictLabel, setConflictLabel] = useState<string | null>(null);
   const [pressedButton, setPressedButton] = useState<MouseButtonKind | null>(null);
   const [pressedVk, setPressedVk] = useState<number | null>(null);
+  const [recordCountdown, setRecordCountdown] = useState<number | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
     x: 0,
@@ -124,6 +125,10 @@ function MainWindow() {
 
   const storeRef = useRef(store);
   const captureRef = useRef(capture);
+  const pickTargetRef = useRef<{ kind: "mouse" } | { kind: "macro_step"; stepId: string }>({
+    kind: "mouse",
+  });
+  const countdownTimerRef = useRef<number | null>(null);
   const flashTimer = useRef<number | null>(null);
   const mousePulseTimer = useRef<number | null>(null);
   const keyPulseTimer = useRef<number | null>(null);
@@ -293,18 +298,37 @@ function MainWindow() {
         bridge.onCapturedPoint((pt) => {
           if (!cancelled) {
             const curStore = storeRef.current;
-            const profiles = curStore.profiles.map((p) =>
-              p.id === curStore.active_profile_id
-                ? {
-                    ...p,
-                    mouse: {
-                      ...p.mouse,
-                      position_mode: { mode: "fixed" as const, x: pt.x, y: pt.y },
-                    },
-                  }
-                : p
-            );
+            const target = pickTargetRef.current;
+            let profiles;
+            if (target.kind === "macro_step") {
+              profiles = curStore.profiles.map((p) => {
+                if (p.id !== curStore.active_profile_id) return p;
+                const macros = p.macro_config.macros.map((m) => {
+                  if (m.id !== p.macro_config.active_macro_id) return m;
+                  const steps = m.steps.map((s) =>
+                    s.id === target.stepId && s.type === "mouse_click"
+                      ? { ...s, x: pt.x, y: pt.y }
+                      : s
+                  );
+                  return { ...m, steps };
+                });
+                return { ...p, macro_config: { ...p.macro_config, macros } };
+              });
+            } else {
+              profiles = curStore.profiles.map((p) =>
+                p.id === curStore.active_profile_id
+                  ? {
+                      ...p,
+                      mouse: {
+                        ...p.mouse,
+                        position_mode: { mode: "fixed" as const, x: pt.x, y: pt.y },
+                      },
+                    }
+                  : p
+              );
+            }
             persistStore({ ...curStore, profiles });
+            pickTargetRef.current = { kind: "mouse" };
             captureRef.current = { mode: "none" };
             setCapture({ mode: "none" });
           }
@@ -331,6 +355,7 @@ function MainWindow() {
       if (flashTimer.current) window.clearTimeout(flashTimer.current);
       if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
       if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
+      if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
     };
   }, [applyCapturedBinding, persistStore, triggerVisualPulse]);
 
@@ -349,11 +374,44 @@ function MainWindow() {
   }, []);
 
   const clearCurrentCapture = useCallback(() => {
-    if (captureRef.current.mode === "hotkey") {
+    if (captureRef.current.mode === "hotkey" && !captureRef.current.slot.startsWith("macro_step:")) {
       persistStore(applyBindingToSlot(storeRef.current, captureRef.current.slot, null));
     }
     cancelCapture();
   }, [cancelCapture, persistStore]);
+
+  const handleToggleMacroRecord = useCallback(() => {
+    if (countdownTimerRef.current) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+      setRecordCountdown(null);
+      return;
+    }
+    if (telemetry.macro_recording) {
+      void bridge.stopMacroRecording();
+      return;
+    }
+    const secs = activeProfile.macro_config.record_countdown_secs;
+    if (!secs || secs <= 0) {
+      void bridge.startMacroRecording();
+      return;
+    }
+    setRecordCountdown(secs);
+    let remaining = secs;
+    countdownTimerRef.current = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        if (countdownTimerRef.current) {
+          window.clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
+        }
+        setRecordCountdown(null);
+        void bridge.startMacroRecording();
+      } else {
+        setRecordCountdown(remaining);
+      }
+    }, 1000);
+  }, [activeProfile.macro_config.record_countdown_secs, telemetry.macro_recording]);
 
   const updateActiveProfile = useCallback(
     (updater: (p: typeof activeProfile) => typeof activeProfile) => {
@@ -544,7 +602,10 @@ function MainWindow() {
             }}
             onToggleRun={() => void bridge.toggleModule("mouse").then(setTelemetry)}
             onStartCaptureHotkey={() => startCapture({ mode: "hotkey", slot: "mouse" })}
-            onStartPickPoint={() => startCapture({ mode: "pick_point" })}
+            onStartPickPoint={() => {
+              pickTargetRef.current = { kind: "mouse" };
+              startCapture({ mode: "pick_point" });
+            }}
             strings={strings}
           />
         )}
@@ -581,17 +642,12 @@ function MainWindow() {
           <MacroTab
             config={activeProfile.macro_config}
             telemetry={telemetry}
+            recordCountdown={recordCountdown}
             onChange={(macro_config) =>
               updateActiveProfile((p) => ({ ...p, macro_config }))
             }
             onTogglePlay={() => void bridge.toggleModule("macro").then(setTelemetry)}
-            onToggleRecord={() => {
-              if (telemetry.macro_recording) {
-                void bridge.stopMacroRecording();
-              } else {
-                void bridge.startMacroRecording();
-              }
-            }}
+            onToggleRecord={handleToggleMacroRecord}
             onStartCapturePlayHotkey={() =>
               startCapture({ mode: "hotkey", slot: "macro_play" })
             }
@@ -601,6 +657,10 @@ function MainWindow() {
             onStartCaptureStepKey={(stepId) =>
               startCapture({ mode: "hotkey", slot: `macro_step:${stepId}` })
             }
+            onStartPickStepPoint={(stepId) => {
+              pickTargetRef.current = { kind: "macro_step", stepId };
+              startCapture({ mode: "pick_point" });
+            }}
             strings={strings}
           />
         )}

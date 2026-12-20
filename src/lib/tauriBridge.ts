@@ -29,6 +29,7 @@ export function createDefaultProfile(id: string, name: string): Profile {
       jitter_enabled: false,
       jitter_ms: 8,
       position_mode: { mode: "follow_cursor" },
+      fixed_click_mode: "background",
       show_fixed_reticle: true,
       trigger_mode: "toggle",
       stop_condition: { kind: "unlimited" },
@@ -57,10 +58,15 @@ export function createDefaultProfile(id: string, name: string): Profile {
           steps: [],
           repeat_mode: { mode: "once" },
           speed_multiplier: 1.0,
+          jitter_enabled: false,
+          jitter_ms: 0,
+          default_gap_ms: 60,
         },
       ],
       record_delays: true,
       record_mouse_moves: false,
+      record_countdown_secs: 0,
+      record_append: false,
       play_hotkey: { vk: 0x77, label: "F8", ctrl: false, alt: false, shift: false, is_mouse: false },
       record_hotkey: { vk: 0x78, label: "F9", ctrl: false, alt: false, shift: false, is_mouse: false },
       trigger_mode: "toggle",
@@ -85,11 +91,11 @@ export function createDefaultStore(): AppConfigStore {
       anim_intensity: 1.0,
       anim_speed: 1.0,
       show_3d_keyboard: true,
-      show_3d_mouse: false,
+      show_3d_mouse: true,
       live_gui_preview: true,
       always_on_top: false,
       minimize_to_tray: true,
-      language: "fr",
+      language: "en",
       hud: {
         visible: false,
         click_through: true,
@@ -143,7 +149,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.2.0",
+        version: "0.3.0",
       };
     }
     return tauriInvoke<FullAppState>("get_state");

@@ -331,146 +331,217 @@
   color: #cfcfcf !important;
 }
 
-/* ---------- Refined Minimalist 3D Mouse Silhouette ---------- */
-.mouse-rig {
+/* ---------- Sleek Ergonomic Matte-Black 3D Mouse (v0.3.0) ---------- */
+.mouse-rig-v3 {
   position: relative;
-  width: 156px;
-  height: 238px;
-  margin: 10px auto;
-  perspective: 750px;
+  width: 164px;
+  height: 256px;
+  margin: 6px auto 4px auto;
+  perspective: 800px;
 }
 
-.mouse-base-plinth {
-  position: absolute;
-  inset: 8px 1px -5px 1px;
-  border-radius: 72px 72px 80px 80px / 82px 82px 96px 96px;
-  background: #0a0a0a;
-  border: 1px solid #222222;
-  transform: rotateX(10deg);
+.mouse-rig-v3--mini {
+  width: 112px;
+  height: 175px;
 }
 
-.mouse-shell {
-  position: relative;
+.mouse-svg {
   width: 100%;
   height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding: 5px;
-  border-radius: 72px 72px 80px 80px / 82px 82px 96px 96px;
-  background: #101010;
-  border: 1px solid #353535;
-  transform: rotateX(10deg);
-  overflow: hidden;
+  display: block;
+  pointer-events: none;
 }
 
-.mouse-paddles {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr 24px 1fr;
-  gap: 4px;
-  height: 108px;
-}
-
-.mouse-paddle {
-  position: relative;
+.mouse-trigger {
+  position: absolute;
   padding: 0;
   border: 0;
-  background: #000000;
+  background: transparent;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.mouse-paddle--left {
-  border-radius: 66px 5px 4px 4px / 74px 5px 4px 4px;
+.mouse-trigger--left {
+  top: 18px;
+  left: 22px;
+  width: 57px;
+  height: 84px;
+  border-radius: 54px 8px 6px 10px / 62px 8px 6px 10px;
 }
 
-.mouse-paddle--right {
-  border-radius: 5px 66px 4px 4px / 5px 74px 4px 4px;
+.mouse-trigger--right {
+  top: 18px;
+  right: 22px;
+  width: 57px;
+  height: 84px;
+  border-radius: 8px 54px 10px 6px / 8px 62px 10px 6px;
 }
 
-.mouse-paddle-skirt {
+.mouse-trigger-face {
   position: absolute;
-  inset: 4px 0 0 0;
-  border-radius: inherit;
-  background: #1b1b1b;
-}
-
-.mouse-paddle-face {
-  position: absolute;
-  inset: 0 0 4px 0;
+  inset: 0;
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
   border-radius: inherit;
-  background: #181818;
-  border: 1px solid #363636;
+  background: linear-gradient(180deg, rgba(42, 42, 42, 0.34) 0%, rgba(20, 20, 20, 0.12) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   transform: translate3d(0, 0, 0);
   will-change: transform;
-  transition: transform var(--up-ms) var(--ease-up), background-color var(--up-ms) ease-out;
+  transition:
+    transform var(--up-ms) var(--ease-up),
+    background-color var(--up-ms) ease-out,
+    border-color var(--up-ms) ease-out,
+    box-shadow var(--up-ms) ease-out;
 }
 
-.mouse-stamp {
+.mouse-trigger--left:hover .mouse-trigger-face,
+.mouse-trigger--right:hover .mouse-trigger-face {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: linear-gradient(180deg, rgba(64, 64, 64, 0.42) 0%, rgba(26, 26, 26, 0.2) 100%);
+}
+
+.mouse-trigger-label {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  color: #777777;
+  letter-spacing: 0.1em;
+  color: #707070;
+  transition: color 120ms ease;
 }
 
-.mouse-paddle[data-selected="true"] .mouse-paddle-face {
-  border-color: #ffffff;
+.mouse-trigger[data-selected="true"] .mouse-trigger-face {
+  border-color: rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
-.mouse-paddle[data-selected="true"] .mouse-stamp {
+.mouse-trigger[data-selected="true"] .mouse-trigger-label {
   color: #ffffff;
 }
 
-.mouse-paddle--middle {
-  align-self: center;
-  height: 54px;
+.mouse-trigger--wheel {
+  top: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 20px;
+  height: 52px;
   border-radius: 10px;
+  z-index: 2;
 }
 
-.mouse-wheel-well {
+.mouse-wheel-slot {
   position: absolute;
   inset: 0;
   padding: 2px;
   border-radius: 10px;
-  background: #050505;
-  border: 1px solid #282828;
+  background: #060606;
+  border: 1px solid #303030;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85);
 }
 
-.mouse-wheel-knurl {
-  inset: 2px 2px 5px 2px;
+.mouse-wheel-drum {
+  position: absolute;
+  inset: 2px;
   border-radius: 7px;
-  padding: 0;
   background: repeating-linear-gradient(
     to bottom,
-    #2c2c2c 0px,
-    #2c2c2c 3px,
-    #121212 3px,
-    #121212 6px
+    #363636 0px,
+    #363636 2.5px,
+    #141414 2.5px,
+    #141414 5px
   );
+  border: 1px solid #2a2a2a;
+  transform: translate3d(0, 0, 0);
+  transition: transform var(--up-ms) var(--ease-up), border-color var(--up-ms) ease-out;
 }
 
-.mouse-palm {
-  flex: 1;
-  margin-top: 5px;
-  border-top: 1px solid #222222;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.mouse-trigger--wheel:hover .mouse-wheel-slot {
+  border-color: #6a6a6a;
 }
 
-.mouse-palm-emblem {
-  width: 22px;
-  height: 2px;
-  background: #2b2b2b;
-  transition: background-color 150ms ease;
+.mouse-trigger--wheel[data-selected="true"] .mouse-wheel-slot {
+  border-color: #ffffff;
 }
 
-.mouse-palm-emblem[data-running="true"] {
+.mouse-led-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 58px;
+  width: 26px;
+  height: 3px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  background: #2c2c2c;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+  pointer-events: none;
+}
+
+.mouse-led-bar[data-running="true"] {
+  background: var(--accent-green);
+  box-shadow: 0 0 10px var(--accent-green-glow);
+}
+
+/* Mouse trigger animations across all 4 presets */
+.stage-3d[data-anim-preset="mechanical"] .mouse-trigger:active .mouse-trigger-face,
+.stage-3d[data-anim-preset="mechanical"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face {
+  transform: translate3d(0, var(--travel), 0) rotateX(-8deg) scale(0.97);
+  background: #e6e6e6;
+  border-color: #ffffff;
+  transition: transform var(--down-ms) var(--ease-down), background-color var(--down-ms) linear;
+}
+
+.stage-3d[data-anim-preset="mechanical"] .mouse-trigger:active .mouse-trigger-label,
+.stage-3d[data-anim-preset="mechanical"] .mouse-trigger[data-pressed="true"] .mouse-trigger-label {
+  color: #000000;
+}
+
+.stage-3d[data-anim-preset="mechanical"] .mouse-trigger--wheel:active .mouse-wheel-drum,
+.stage-3d[data-anim-preset="mechanical"] .mouse-trigger--wheel[data-pressed="true"] .mouse-wheel-drum {
+  transform: translate3d(0, 2px, 0) scale(0.94);
+  border-color: #ffffff;
+}
+
+.stage-3d[data-anim-preset="pulse"] .mouse-trigger::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 1.5px solid #ffffff;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stage-3d[data-anim-preset="pulse"] .mouse-trigger[data-pressed="true"]::after,
+.stage-3d[data-anim-preset="pulse"] .mouse-trigger:active::after {
+  animation: mono-pulse-ring calc(300ms / var(--anim-speed)) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.stage-3d[data-anim-preset="pulse"] .mouse-trigger:active .mouse-trigger-face,
+.stage-3d[data-anim-preset="pulse"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face {
+  transform: translate3d(0, var(--travel), 0);
+  background: rgba(255, 255, 255, 0.16);
+  border-color: #ffffff;
+}
+
+.stage-3d[data-anim-preset="flat"] .mouse-trigger:active .mouse-trigger-face,
+.stage-3d[data-anim-preset="flat"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face {
+  transform: none !important;
   background: #ffffff;
+  border-color: #ffffff;
+}
+
+.stage-3d[data-anim-preset="flat"] .mouse-trigger:active .mouse-trigger-label,
+.stage-3d[data-anim-preset="flat"] .mouse-trigger[data-pressed="true"] .mouse-trigger-label {
+  color: #000000;
+}
+
+.stage-3d[data-anim-preset="off"] .mouse-trigger:active .mouse-trigger-face,
+.stage-3d[data-anim-preset="off"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face,
+.stage-3d[data-anim-preset="off"] .mouse-trigger--wheel:active .mouse-wheel-drum,
+.stage-3d[data-anim-preset="off"] .mouse-trigger--wheel[data-pressed="true"] .mouse-wheel-drum {
+  transform: none !important;
+  background: linear-gradient(180deg, rgba(42, 42, 42, 0.34) 0%, rgba(20, 20, 20, 0.12) 100%) !important;
 }
 
 /* Preview key row in Settings */

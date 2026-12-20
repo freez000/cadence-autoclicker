@@ -52,26 +52,37 @@ export function StatusFooter({
   const targetLabel = hasTarget
     ? telemetry.target_window_label || targetWindow.process_name || targetWindow.title_contains
     : strings.allWindows;
+  const guardPaused = telemetry.guard !== "clear";
+
+  const mouseDot = telemetry.mouse_running ? (guardPaused ? "paused" : "active") : "idle";
+  const kbdDot = telemetry.keyboard_running ? (guardPaused ? "paused" : "active") : "idle";
+  const macroDot = telemetry.macro_recording
+    ? "paused"
+    : telemetry.macro_running
+    ? guardPaused
+      ? "paused"
+      : "active"
+    : "idle";
 
   return (
     <footer className="status-footer">
       <div className="status-group">
         <span className="status-chip">
-          <span className="beacon" data-running={telemetry.mouse_running} />
+          <span className="beacon" data-state={mouseDot} data-running={telemetry.mouse_running} />
           <span>
             {strings.tabMouse}: {telemetry.mouse_running ? strings.active : strings.idle}
           </span>
         </span>
         <span className="status-chip">
-          <span className="beacon" data-running={telemetry.keyboard_running} />
+          <span className="beacon" data-state={kbdDot} data-running={telemetry.keyboard_running} />
           <span>
             {strings.tabKeyboard}: {telemetry.keyboard_running ? strings.active : strings.idle}
           </span>
         </span>
         <span className="status-chip">
-          <span className="beacon" data-running={telemetry.macro_running} />
+          <span className="beacon" data-state={macroDot} data-running={telemetry.macro_running} />
           <span>
-            {strings.tabMacro}: {telemetry.macro_running ? strings.active : strings.idle}
+            {strings.tabMacro}: {telemetry.macro_recording ? strings.record : telemetry.macro_running ? strings.active : strings.idle}
           </span>
         </span>
       </div>

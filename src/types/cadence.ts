@@ -1,5 +1,6 @@
 export type MouseButtonKind = "left" | "right" | "middle";
 export type ClickKind = "single" | "double" | "hold";
+export type FixedClickMode = "background" | "snap_return" | "standard";
 export type TriggerMode = "toggle" | "hold";
 export type RateMode = "cps" | "interval_ms";
 export type KeyPressMode = "tap" | "hold";
@@ -35,6 +36,7 @@ export interface MouseConfig {
   jitter_enabled: boolean;
   jitter_ms: number;
   position_mode: PositionMode;
+  fixed_click_mode: FixedClickMode;
   show_fixed_reticle: boolean;
   trigger_mode: TriggerMode;
   stop_condition: StopCondition;
@@ -64,12 +66,17 @@ export type MacroStep =
       click_kind: ClickKind;
       x: number | null;
       y: number | null;
+      repeat: number;
+      delay_after_ms: number;
+      enabled: boolean;
     }
   | {
       type: "mouse_move";
       id: string;
       x: number;
       y: number;
+      delay_after_ms: number;
+      enabled: boolean;
     }
   | {
       type: "key_tap";
@@ -78,6 +85,12 @@ export type MacroStep =
       label: string;
       dwell_ms: number;
       extended: boolean;
+      ctrl: boolean;
+      alt: boolean;
+      shift: boolean;
+      repeat: number;
+      delay_after_ms: number;
+      enabled: boolean;
     }
   | {
       type: "key_down";
@@ -85,6 +98,8 @@ export type MacroStep =
       vk: number;
       label: string;
       extended: boolean;
+      delay_after_ms: number;
+      enabled: boolean;
     }
   | {
       type: "key_up";
@@ -92,11 +107,14 @@ export type MacroStep =
       vk: number;
       label: string;
       extended: boolean;
+      delay_after_ms: number;
+      enabled: boolean;
     }
   | {
       type: "delay";
       id: string;
       ms: number;
+      enabled: boolean;
     };
 
 export type MacroRepeatMode =
@@ -110,6 +128,9 @@ export interface MacroScript {
   steps: MacroStep[];
   repeat_mode: MacroRepeatMode;
   speed_multiplier: number;
+  jitter_enabled: boolean;
+  jitter_ms: number;
+  default_gap_ms: number;
 }
 
 export interface MacroProfileConfig {
@@ -117,6 +138,8 @@ export interface MacroProfileConfig {
   macros: MacroScript[];
   record_delays: boolean;
   record_mouse_moves: boolean;
+  record_countdown_secs: number;
+  record_append: boolean;
   play_hotkey: HotkeyBinding | null;
   record_hotkey: HotkeyBinding | null;
   trigger_mode: TriggerMode;

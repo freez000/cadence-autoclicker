@@ -21,6 +21,17 @@
   --bg-hud: rgba(10, 10, 10, 0.94);
   --scrim-modal: rgba(0, 0, 0, 0.76);
 
+  /* Subtle semantic accents (status, destructive, recording) */
+  --accent-green: #22c55e;
+  --accent-green-glow: rgba(34, 197, 94, 0.45);
+  --accent-amber: #f59e0b;
+  --accent-amber-glow: rgba(245, 158, 11, 0.42);
+  --accent-red: #ef4444;
+  --accent-red-dim: #b91c1c;
+  --accent-red-hover: #dc2626;
+  --accent-red-soft: rgba(239, 68, 68, 0.14);
+  --accent-red-glow: rgba(185, 28, 28, 0.35);
+
   --radius-grid: 0px;
   --radius-ctrl: 4px;
   --radius-key: 6px;

@@ -4,6 +4,7 @@ import type { I18nStrings } from "../lib/i18n";
 import type {
   AnimPreset,
   ClickKind,
+  FixedClickMode,
   MouseButtonKind,
   MouseConfig,
   RateMode,
@@ -330,6 +331,41 @@ export function AutoClickerTab({
                 label={strings.showFixedReticle}
               />
             </div>
+            <div className="row">
+              <span className="section-hint">{strings.clickDelivery}</span>
+              <div className="segmented">
+                {(
+                  [
+                    {
+                      id: "background" as FixedClickMode,
+                      label: strings.deliveryBackground,
+                      tip: strings.tipDeliveryBackground,
+                    },
+                    {
+                      id: "snap_return" as FixedClickMode,
+                      label: strings.deliverySnapReturn,
+                      tip: strings.tipDeliverySnapReturn,
+                    },
+                    {
+                      id: "standard" as FixedClickMode,
+                      label: strings.deliveryStandard,
+                      tip: strings.tipDeliveryStandard,
+                    },
+                  ] as const
+                ).map((mode) => (
+                  <MonoTooltip key={mode.id} text={mode.tip}>
+                    <button
+                      type="button"
+                      className="seg-btn"
+                      data-active={config.fixed_click_mode === mode.id}
+                      onClick={() => onChange({ ...config, fixed_click_mode: mode.id })}
+                    >
+                      {mode.label}
+                    </button>
+                  </MonoTooltip>
+                ))}
+              </div>
+            </div>
           </>
         )}
       </div>
@@ -438,12 +474,12 @@ export function AutoClickerTab({
                 options={presetOptions}
                 onChange={onChangePreset}
               />
-              <MonoTooltip text={strings.show3dMouse} placement="bottom">
+              <MonoTooltip text={strings.hide3dMouse} placement="bottom">
                 <button
                   type="button"
                   className="icon-btn"
                   style={{ width: 25, height: 25 }}
-                  aria-label={strings.show3dMouse}
+                  aria-label={strings.hide3dMouse}
                   onClick={onToggle3dMouse}
                 >
                   <EyeOff size={13} strokeWidth={1.75} />

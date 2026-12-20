@@ -97,12 +97,12 @@ export function KeyboardTab({
                 options={presetOptions}
                 onChange={onChangePreset}
               />
-              <MonoTooltip text={strings.show3dKeyboard} placement="bottom">
+              <MonoTooltip text={strings.hide3dKeyboard} placement="bottom">
                 <button
                   type="button"
                   className="icon-btn"
                   style={{ width: 25, height: 25 }}
-                  aria-label={strings.show3dKeyboard}
+                  aria-label={strings.hide3dKeyboard}
                   onClick={onToggle3dKeyboard}
                 >
                   <EyeOff size={13} strokeWidth={1.75} />

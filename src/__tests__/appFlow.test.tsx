@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { GuiGuardBanner } from "../components/GuiGuardBanner";
 import { HudOverlay } from "../components/HudOverlay";
+import { MonoTooltip } from "../components/ui/MonoTooltip";
 import { t } from "../lib/i18n";
 import {
   bridge,
@@ -15,6 +16,7 @@ afterEach(async () => {
   await act(async () => {
     await Promise.resolve();
   });
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -23,7 +25,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.2.0",
+    version: "0.3.0",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -31,15 +33,25 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.2.0")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.3.0")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.2.0 Complete Interactive Coverage", () => {
+describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
+  it("defaults to English UI and shows sleek 3D mouse by default", async () => {
+    await renderMainReady();
+    expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keyboard" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Macro" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Left Mouse Button" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide 3D mouse" })).toBeInTheDocument();
+  });
+
   it("uses zero native HTML <select>, <input type=checkbox>, or <input type=range>", async () => {
     const { container } = await renderMainReady();
 
-    for (const tabName of ["Souris", "Clavier", "Macro", "Paramètres"]) {
+    for (const tabName of ["Mouse", "Keyboard", "Macro", "Settings"]) {
       fireEvent.click(screen.getByRole("button", { name: tabName }));
       expect(container.querySelectorAll("select")).toHaveLength(0);
       expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
@@ -47,44 +59,62 @@ describe("Cadence v0.2.0 Complete Interactive Coverage", () => {
     }
   });
 
-  it("hides 3D mouse by default and toggles it on/off cleanly", async () => {
+  it("toggles 3D mouse and 3D keyboard with accurate Hide/Show labels", async () => {
     await renderMainReady();
-    expect(screen.queryByRole("button", { name: "Left Mouse Button" })).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Afficher la souris 3D" }));
     expect(screen.getByRole("button", { name: "Left Mouse Button" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Afficher la souris 3D" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide 3D mouse" }));
     expect(screen.queryByRole("button", { name: "Left Mouse Button" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show 3D mouse" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 3D mouse" }));
+    expect(screen.getByRole("button", { name: "Left Mouse Button" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keyboard" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide 3D keyboard" }));
+    expect(screen.getByRole("button", { name: "Show 3D keyboard" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 3D keyboard" }));
+    expect(screen.getByRole("button", { name: "Hide 3D keyboard" })).toBeInTheDocument();
   });
 
-  it("exercises Mouse tab fixed-point reticle toggle, rate/jitter/button/stop controls", async () => {
+  it("exercises Mouse fixed-point delivery modes (Background, Snap & Return, Move cursor) and reticle toggle", async () => {
     await renderMainReady();
 
-    fireEvent.click(screen.getByRole("button", { name: "Intervalle" }));
+    fireEvent.click(screen.getByRole("button", { name: "Interval" }));
     expect(screen.getByLabelText("Interval ms")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "CPS" }));
     expect(screen.getByLabelText("CPS value")).toBeInTheDocument();
 
-    // Fixed point reveals X/Y steppers, Pick button, and screen reticle toggle
-    fireEvent.click(screen.getByRole("button", { name: "Coordonnées fixes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fixed point" }));
     expect(screen.getByLabelText("Fixed X")).toBeInTheDocument();
     expect(screen.getByLabelText("Fixed Y")).toBeInTheDocument();
-    const reticleSwitch = screen.getByRole("switch", { name: "Afficher le marqueur sur l'écran" });
+
+    // Default delivery is Background
+    const bgBtn = screen.getByRole("button", { name: "Background" });
+    const snapBtn = screen.getByRole("button", { name: "Snap & Return" });
+    const stdBtn = screen.getByRole("button", { name: "Move cursor" });
+    expect(bgBtn).toHaveAttribute("data-active", "true");
+
+    fireEvent.click(snapBtn);
+    expect(snapBtn).toHaveAttribute("data-active", "true");
+    fireEvent.click(stdBtn);
+    expect(stdBtn).toHaveAttribute("data-active", "true");
+    fireEvent.click(bgBtn);
+    expect(bgBtn).toHaveAttribute("data-active", "true");
+
+    const reticleSwitch = screen.getByRole("switch", { name: "Show target reticle on screen" });
     expect(reticleSwitch).toHaveAttribute("aria-checked", "true");
     fireEvent.click(reticleSwitch);
     expect(reticleSwitch).toHaveAttribute("aria-checked", "false");
 
-    // Pick button opens capture modal
-    fireEvent.click(screen.getByRole("button", { name: "Choisir" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pick" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.keyDown(window, { code: "Escape", key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // Button & click type & stop condition
-    fireEvent.click(screen.getByRole("button", { name: "Droit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Right" }));
     fireEvent.click(screen.getByRole("button", { name: "Double" }));
-    fireEvent.click(screen.getByRole("button", { name: "Nombre de clics" }));
+    fireEvent.click(screen.getByRole("button", { name: "Click count" }));
     expect(screen.getByLabelText("Limit value")).toBeInTheDocument();
   });
 
@@ -97,7 +127,6 @@ describe("Cadence v0.2.0 Complete Interactive Coverage", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "CTRL + G" })).toBeInTheDocument();
 
-    // Backspace clears binding
     fireEvent.click(screen.getByRole("button", { name: "CTRL + G" }));
     fireEvent.keyDown(window, { code: "Backspace", key: "Backspace" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -107,104 +136,180 @@ describe("Cadence v0.2.0 Complete Interactive Coverage", () => {
   it("animates full 104-key keyboard live when live_gui_preview is enabled and respects off", async () => {
     await renderMainReady();
 
-    fireEvent.click(screen.getByRole("button", { name: "Clavier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keyboard" }));
     const aKey = screen.getByRole("button", { name: "A" });
     fireEvent.keyDown(window, { code: "KeyA", key: "a" });
     expect(aKey).toHaveAttribute("data-pressed", "true");
 
-    // Switch animation preset to Off -> pressing key must NOT illuminate
-    fireEvent.click(screen.getByRole("button", { name: "Paramètres" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(screen.getByRole("button", { name: /Reduced \/ Off/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Clavier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keyboard" }));
     const wKey = screen.getByRole("button", { name: "W" });
     fireEvent.keyDown(window, { code: "KeyW", key: "w" });
     expect(wKey).toHaveAttribute("data-pressed", "false");
   });
 
-  it("manages Macro steps cleanly without horizontal mini stage", async () => {
+  it("builds Macro E -> S -> F -> 3x F + L-Click, apply-all gap, mute, rename, and duplicate", async () => {
     await renderMainReady();
 
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
-    fireEvent.click(screen.getByRole("button", { name: "+ Touche" }));
-    expect(screen.getByText("Key tap")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "+ Délai" }));
-    expect(screen.getByText("2 étapes")).toBeInTheDocument();
+    const quick = screen.getByLabelText("Quick key sequence");
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Dupliquer" })[0]);
-    expect(screen.getByText("3 étapes")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Move down" })[0]);
-    fireEvent.click(screen.getAllByRole("button", { name: "Supprimer" })[0]);
-    expect(screen.getByText("2 étapes")).toBeInTheDocument();
+    // Chain E, S, F via Quick Sequence
+    fireEvent.keyDown(quick, { key: "e", code: "KeyE" });
+    fireEvent.keyDown(quick, { key: "s", code: "KeyS" });
+    fireEvent.keyDown(quick, { key: "f", code: "KeyF" });
+    expect(screen.getByText("3 steps")).toBeInTheDocument();
 
-    // Repeat mode & speed buttons
-    fireEvent.click(screen.getByRole("button", { name: "Nombre" }));
+    // Bump F (step 3) repeat to x3
+    const incF = screen.getByRole("button", { name: "Increase repeat step 3" });
+    fireEvent.click(incF);
+    fireEvent.click(incF);
+    expect(screen.getByTestId("step-repeat-2")).toHaveTextContent("x3");
+
+    // Add + L-Click
+    fireEvent.click(screen.getByRole("button", { name: "+ L-Click" }));
+    expect(screen.getByText("4 steps")).toBeInTheDocument();
+
+    // Apply default gap to all steps
+    const gapInput = screen.getByLabelText("Default gap");
+    fireEvent.change(gapInput, { target: { value: "120" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply all" }));
+    expect(screen.getByLabelText("Delay after step 1")).toHaveValue(120);
+
+    // Mute step 2 (S)
+    const muteBtns = screen.getAllByRole("button", { name: "Step muted" });
+    fireEvent.click(muteBtns[1]);
+    expect(screen.getAllByRole("button", { name: "Enable step" })).toHaveLength(1);
+
+    // Rename & Duplicate macro
+    fireEvent.click(screen.getByRole("button", { name: "Rename macro" }));
+    const nameInput = screen.getByLabelText("Macro name");
+    fireEvent.change(nameInput, { target: { value: "Combo ESF" } });
+    fireEvent.keyDown(nameInput, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Macro selector" })).toHaveTextContent("Combo ESF");
+
+    fireEvent.click(screen.getByRole("button", { name: "Duplicate macro" }));
+    expect(screen.getByRole("button", { name: "Macro selector" })).toHaveTextContent(
+      "Combo ESF (copy)"
+    );
+
+    // Playback trigger mode, countdown, append
+    fireEvent.click(screen.getByRole("button", { name: "Hold" }));
+    fireEvent.click(screen.getByRole("button", { name: "3s" }));
+    fireEvent.click(screen.getByRole("button", { name: "Append" }));
+
+    // Repeat mode & speed
+    fireEvent.click(screen.getByRole("button", { name: "Count" }));
     expect(screen.getByLabelText("Repeat count")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "2x" }));
 
-    // Clear all steps
-    fireEvent.click(screen.getByRole("button", { name: "Vider" }));
-    expect(screen.getByText("0 étapes")).toBeInTheDocument();
+    // Clear all
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByText("0 steps")).toBeInTheDocument();
   });
 
-  it("opens interactive Target Window picker & Panic Stop capture directly from Footer", async () => {
+  it("portal MonoTooltip appears after hover intent and never sticks after leave or mousedown", async () => {
+    vi.useFakeTimers();
+    const { unmount } = render(
+      <MonoTooltip text="Helpful hint" delayMs={150}>
+        <button type="button">Hover me</button>
+      </MonoTooltip>
+    );
+    const btn = screen.getByRole("button", { name: "Hover me" });
+    fireEvent.mouseEnter(btn);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(160);
+    });
+    const tip = screen.getByRole("tooltip");
+    expect(tip).toBeInTheDocument();
+    expect(tip.parentElement).toBe(document.body);
+
+    fireEvent.mouseLeave(btn);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    fireEvent.mouseEnter(btn);
+    act(() => {
+      vi.advanceTimersByTime(160);
+    });
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    fireEvent.mouseDown(btn);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+    unmount();
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("opens interactive Target Window picker & Panic Stop capture directly from Footer with round dots", async () => {
     vi.spyOn(bridge, "listOpenWindows").mockResolvedValue([
       { hwnd: 9001, pid: 1234, title: "Notepad", process_name: "notepad.exe" },
     ]);
-    await renderMainReady();
+    const { container } = await renderMainReady();
+
+    const dots = container.querySelectorAll(".status-footer .beacon");
+    expect(dots).toHaveLength(3);
+    dots.forEach((d) => expect(d).toHaveAttribute("data-state", "idle"));
 
     fireEvent.click(screen.getByRole("button", { name: "Target window picker" }));
     const opt = await screen.findByRole("option", { name: /Notepad/i });
     fireEvent.click(opt);
-    expect(screen.getByRole("button", { name: "Target window picker" })).toHaveTextContent("notepad.exe");
+    expect(screen.getByRole("button", { name: "Target window picker" })).toHaveTextContent(
+      "notepad.exe"
+    );
 
-    // Clicking Panic Stop in footer launches capture modal directly
-    fireEvent.click(screen.getByRole("button", { name: "Arrêt d'urgence" }));
+    fireEvent.click(screen.getByRole("button", { name: "Panic stop" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.keyDown(window, { code: "F10", key: "F10" });
-    expect(screen.getByRole("button", { name: "Arrêt d'urgence" })).toHaveTextContent("F10");
+    expect(screen.getByRole("button", { name: "Panic stop" })).toHaveTextContent("F10");
   });
 
   it("replaces browser right-click menu with custom monochrome context menu and blocks F11", async () => {
     const { container } = await renderMainReady();
 
     const shell = container.querySelector(".app-shell")!;
-    const ctxEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 200, clientY: 160 });
+    const ctxEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 200,
+      clientY: 160,
+    });
     shell.dispatchEvent(ctxEvent);
     expect(ctxEvent.defaultPrevented).toBe(true);
     expect(await screen.findByRole("menu")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Paramètres" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "HUD flottant" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Floating HUD" })).toBeInTheDocument();
 
-    // F11 fullscreen blocked
     const f11 = new KeyboardEvent("keydown", { key: "F11", code: "F11", cancelable: true });
     window.dispatchEvent(f11);
     expect(f11.defaultPrevented).toBe(true);
   });
 
-  it("switches Settings HUD corner, 3D toggles, and FR/EN language", async () => {
+  it("switches Settings HUD corner and toggles EN <-> FR language", async () => {
     await renderMainReady();
 
-    fireEvent.click(screen.getByRole("button", { name: "Paramètres" }));
-    fireEvent.click(screen.getByRole("button", { name: "HUD flottant" }));
-    const bottomLeftBtn = screen.getByRole("button", { name: "Bas gauche" });
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Floating HUD" }));
+    const bottomLeftBtn = screen.getByRole("button", { name: "Bottom left" });
     fireEvent.click(bottomLeftBtn);
     expect(bottomLeftBtn).toHaveClass("btn-inverted");
 
-    fireEvent.click(screen.getByRole("button", { name: "Système" }));
-    fireEvent.click(screen.getByRole("button", { name: "EN" }));
-    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "System" }));
+    fireEvent.click(screen.getByRole("button", { name: "FR" }));
+    expect(screen.getByRole("button", { name: "Paramètres" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Souris" })).toBeInTheDocument();
   });
 
   it("renders GuiGuardBanner and Floating HUD states", async () => {
-    const fr = t("fr");
-    const { rerender, container } = render(<GuiGuardBanner guard="clear" strings={fr} />);
+    const en = t("en");
+    const { rerender, container } = render(<GuiGuardBanner guard="clear" strings={en} />);
     expect(container.firstChild).toBeNull();
-    rerender(<GuiGuardBanner guard="own_app_focused" strings={fr} />);
-    expect(screen.getByRole("status")).toHaveTextContent(fr.guardOwnFocus);
-    rerender(<GuiGuardBanner guard="clear" warning="Hook error" strings={fr} />);
+    rerender(<GuiGuardBanner guard="own_app_focused" strings={en} />);
+    expect(screen.getByRole("status")).toHaveTextContent(en.guardOwnFocus);
+    rerender(<GuiGuardBanner guard="clear" warning="Hook error" strings={en} />);
     expect(screen.getByRole("status")).toHaveTextContent("Hook error");
 
     vi.spyOn(bridge, "getState").mockResolvedValueOnce({
@@ -215,7 +320,7 @@ describe("Cadence v0.2.0 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.2.0",
+      version: "0.3.0",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();

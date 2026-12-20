@@ -1,0 +1,299 @@
+use crate::models::{ClickKind, MacroStep, MouseButtonKind};
+
+use super::timing::vk_to_label;
+use super::trigger::RawInputEvent;
+
+pub struct MacroRecorder {
+    recording: bool,
+    record_delays: bool,
+    record_mouse_moves: bool,
+    last_event_ms: Option<u64>,
+    last_move_ms: Option<u64>,
+    next_id: u64,
+    steps: Vec<MacroStep>,
+    pending_key_down_idx: Option<(usize, u16, u64)>,
+}
+
+impl Default for MacroRecorder {
+    fn default() -> Self {
+        Self {
+            recording: false,
+            record_delays: true,
+            record_mouse_moves: false,
+            last_event_ms: None,
+            last_move_ms: None,
+            next_id: 1,
+            steps: Vec::new(),
+            pending_key_down_idx: None,
+        }
+    }
+}
+
+impl MacroRecorder {
+    pub fn start(&mut self, record_delays: bool, record_mouse_moves: bool) {
+        self.recording = true;
+        self.record_delays = record_delays;
+        self.record_mouse_moves = record_mouse_moves;
+        self.last_event_ms = None;
+        self.last_move_ms = None;
+        self.pending_key_down_idx = None;
+        self.steps.clear();
+    }
+
+    pub fn stop(&mut self) -> Vec<MacroStep> {
+        self.recording = false;
+        self.pending_key_down_idx = None;
+        std::mem::take(&mut self.steps)
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording
+    }
+
+    fn alloc_id(&mut self) -> String {
+        let id = format!("rec-{}", self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    fn push_delay_if_needed(&mut self, now_ms: u64) {
+        if !self.record_delays {
+            return;
+        }
+        if let Some(prev) = self.last_event_ms {
+            let delta = now_ms.saturating_sub(prev);
+            if delta >= 5 {
+                let id = self.alloc_id();
+                self.steps.push(MacroStep::Delay {
+                    id,
+                    ms: delta.min(60_000),
+                });
+            }
+        }
+    }
+
+    pub fn record(&mut self, event: &RawInputEvent, now_ms: u64, ignore_vk: Option<u16>) {
+        if !self.recording {
+            return;
+        }
+
+        match event {
+            RawInputEvent::KeyDown { vk, extended, .. } => {
+                if ignore_vk == Some(*vk) {
+                    return;
+                }
+                self.push_delay_if_needed(now_ms);
+                let id = self.alloc_id();
+                let idx = self.steps.len();
+                self.steps.push(MacroStep::KeyDown {
+                    id,
+                    vk: *vk,
+                    label: vk_to_label(*vk),
+                    extended: *extended,
+                });
+                self.pending_key_down_idx = Some((idx, *vk, now_ms));
+                self.last_event_ms = Some(now_ms);
+            }
+            RawInputEvent::KeyUp { vk, extended } => {
+                if ignore_vk == Some(*vk) {
+                    return;
+                }
+                // Merge consecutive KeyDown + KeyUp of the same key into a clean KeyTap.
+                if let Some((idx, down_vk, down_ms)) = self.pending_key_down_idx {
+                    if down_vk == *vk && idx == self.steps.len().saturating_sub(1) {
+                        let dwell = now_ms.saturating_sub(down_ms).clamp(1, 5_000);
+                        let id = self.alloc_id();
+                        self.steps[idx] = MacroStep::KeyTap {
+                            id,
+                            vk: *vk,
+                            label: vk_to_label(*vk),
+                            dwell_ms: dwell,
+                            extended: *extended,
+                        };
+                        self.pending_key_down_idx = None;
+                        self.last_event_ms = Some(now_ms);
+                        return;
+                    }
+                }
+                self.push_delay_if_needed(now_ms);
+                let id = self.alloc_id();
+                self.steps.push(MacroStep::KeyUp {
+                    id,
+                    vk: *vk,
+                    label: vk_to_label(*vk),
+                    extended: *extended,
+                });
+                self.pending_key_down_idx = None;
+                self.last_event_ms = Some(now_ms);
+            }
+            RawInputEvent::MouseDown { button_vk, x, y } => {
+                let button = match *button_vk {
+                    0x01 => MouseButtonKind::Left,
+                    0x02 => MouseButtonKind::Right,
+                    0x04 => MouseButtonKind::Middle,
+                    _ => return,
+                };
+                self.push_delay_if_needed(now_ms);
+                let id = self.alloc_id();
+                self.steps.push(MacroStep::MouseClick {
+                    id,
+                    button,
+                    click_kind: ClickKind::Single,
+                    x: Some(*x),
+                    y: Some(*y),
+                });
+                self.pending_key_down_idx = None;
+                self.last_event_ms = Some(now_ms);
+            }
+            RawInputEvent::MouseMove { x, y } => {
+                if !self.record_mouse_moves {
+                    return;
+                }
+                if let Some(prev) = self.last_move_ms {
+                    if now_ms.saturating_sub(prev) < 20 {
+                        return;
+                    }
+                }
+                self.push_delay_if_needed(now_ms);
+                let id = self.alloc_id();
+                self.steps.push(MacroStep::MouseMove { id, x: *x, y: *y });
+                self.last_move_ms = Some(now_ms);
+                self.last_event_ms = Some(now_ms);
+            }
+            RawInputEvent::MouseUp { .. } => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_consecutive_key_down_and_up_into_key_tap_with_delays() {
+        let mut rec = MacroRecorder::default();
+        rec.start(true, false);
+
+        rec.record(
+            &RawInputEvent::KeyDown {
+                vk: 0x45,
+                extended: false,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            },
+            100,
+            Some(0x78),
+        );
+        rec.record(
+            &RawInputEvent::KeyUp {
+                vk: 0x45,
+                extended: false,
+            },
+            135,
+            Some(0x78),
+        );
+        rec.record(
+            &RawInputEvent::MouseDown {
+                button_vk: 0x01,
+                x: 500,
+                y: 300,
+            },
+            255,
+            Some(0x78),
+        );
+        // Ignore record hotkey itself
+        rec.record(
+            &RawInputEvent::KeyDown {
+                vk: 0x78,
+                extended: false,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            },
+            300,
+            Some(0x78),
+        );
+
+        let steps = rec.stop();
+        assert_eq!(steps.len(), 3);
+        match &steps[0] {
+            MacroStep::KeyTap { vk, dwell_ms, .. } => {
+                assert_eq!(*vk, 0x45);
+                assert_eq!(*dwell_ms, 35);
+            }
+            other => panic!("expected KeyTap, got {:?}", other),
+        }
+        match &steps[1] {
+            MacroStep::Delay { ms, .. } => assert_eq!(*ms, 120),
+            other => panic!("expected Delay, got {:?}", other),
+        }
+        match &steps[2] {
+            MacroStep::MouseClick { button, x, y, .. } => {
+                assert_eq!(*button, MouseButtonKind::Left);
+                assert_eq!((*x, *y), (Some(500), Some(300)));
+            }
+            other => panic!("expected MouseClick, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn throttles_mouse_moves_when_enabled() {
+        let mut rec = MacroRecorder::default();
+        rec.start(false, true);
+        rec.record(&RawInputEvent::MouseMove { x: 10, y: 10 }, 100, None);
+        rec.record(&RawInputEvent::MouseMove { x: 15, y: 15 }, 105, None); // throttled (<20ms)
+        rec.record(&RawInputEvent::MouseMove { x: 50, y: 50 }, 130, None);
+        let steps = rec.stop();
+        assert_eq!(steps.len(), 2);
+    }
+
+    #[test]
+    fn preserves_overlapping_key_down_and_key_up() {
+        let mut rec = MacroRecorder::default();
+        rec.start(false, false);
+        rec.record(
+            &RawInputEvent::KeyDown {
+                vk: 0xA0, // SHIFT
+                extended: false,
+                ctrl: false,
+                alt: false,
+                shift: true,
+            },
+            10,
+            None,
+        );
+        rec.record(
+            &RawInputEvent::KeyDown {
+                vk: 0x41, // A
+                extended: false,
+                ctrl: false,
+                alt: false,
+                shift: true,
+            },
+            20,
+            None,
+        );
+        rec.record(
+            &RawInputEvent::KeyUp {
+                vk: 0x41,
+                extended: false,
+            },
+            50,
+            None,
+        );
+        rec.record(
+            &RawInputEvent::KeyUp {
+                vk: 0xA0,
+                extended: false,
+            },
+            60,
+            None,
+        );
+        let steps = rec.stop();
+        assert_eq!(steps.len(), 3);
+        assert!(matches!(steps[0], MacroStep::KeyDown { vk: 0xA0, .. }));
+        assert!(matches!(steps[1], MacroStep::KeyTap { vk: 0x41, .. }));
+        assert!(matches!(steps[2], MacroStep::KeyUp { vk: 0xA0, .. }));
+    }
+}

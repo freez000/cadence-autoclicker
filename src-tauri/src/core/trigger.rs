@@ -1,0 +1,664 @@
+use std::collections::HashSet;
+
+use crate::models::{CaptureRequest, HotkeyBinding, ModuleKind, TriggerMode};
+
+use super::timing::vk_to_label;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawInputEvent {
+    KeyDown {
+        vk: u16,
+        extended: bool,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
+    KeyUp {
+        vk: u16,
+        extended: bool,
+    },
+    MouseDown {
+        button_vk: u16,
+        x: i32,
+        y: i32,
+    },
+    MouseUp {
+        button_vk: u16,
+        x: i32,
+        y: i32,
+    },
+    MouseMove {
+        x: i32,
+        y: i32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TriggerAction {
+    Start(ModuleKind),
+    Stop(ModuleKind),
+    StopAll,
+    StartRecording,
+    StopRecording,
+    CapturedBinding(HotkeyBinding),
+    ClearBinding(String),
+    CapturedPoint { x: i32, y: i32 },
+    CancelCapture,
+    BlockedSelfFocus,
+    None,
+}
+
+#[derive(Debug, Clone)]
+pub struct TriggerBindings {
+    pub mouse_hotkey: Option<HotkeyBinding>,
+    pub mouse_mode: TriggerMode,
+    pub keyboard_hotkey: Option<HotkeyBinding>,
+    pub keyboard_mode: TriggerMode,
+    pub macro_play_hotkey: Option<HotkeyBinding>,
+    pub macro_record_hotkey: Option<HotkeyBinding>,
+    pub macro_mode: TriggerMode,
+    pub panic_hotkey: Option<HotkeyBinding>,
+}
+
+impl Default for TriggerBindings {
+    fn default() -> Self {
+        Self {
+            mouse_hotkey: Some(HotkeyBinding::key(0x75, "F6")),
+            mouse_mode: TriggerMode::Toggle,
+            keyboard_hotkey: Some(HotkeyBinding::key(0x76, "F7")),
+            keyboard_mode: TriggerMode::Toggle,
+            macro_play_hotkey: Some(HotkeyBinding::key(0x77, "F8")),
+            macro_record_hotkey: Some(HotkeyBinding::key(0x78, "F9")),
+            macro_mode: TriggerMode::Toggle,
+            panic_hotkey: Some(HotkeyBinding::key(0x7B, "F12")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModuleRunningFlags {
+    pub mouse: bool,
+    pub keyboard: bool,
+    pub macro_run: bool,
+    pub macro_rec: bool,
+}
+
+pub struct TriggerStateMachine {
+    pressed_keys: HashSet<u16>,
+    capture: CaptureRequest,
+}
+
+impl Default for TriggerStateMachine {
+    fn default() -> Self {
+        Self {
+            pressed_keys: HashSet::new(),
+            capture: CaptureRequest::None,
+        }
+    }
+}
+
+impl TriggerStateMachine {
+    pub fn set_capture(&mut self, req: CaptureRequest) {
+        self.capture = req;
+    }
+
+    pub fn capture_mode(&self) -> &CaptureRequest {
+        &self.capture
+    }
+
+    fn is_modifier_vk(vk: u16) -> bool {
+        matches!(vk, 0x10..=0x12 | 0xA0..=0xA5)
+    }
+
+    pub fn process_event(
+        &mut self,
+        event: &RawInputEvent,
+        bindings: &TriggerBindings,
+        running: &ModuleRunningFlags,
+        own_app_focused: bool,
+    ) -> TriggerAction {
+        match event {
+            RawInputEvent::KeyDown {
+                vk,
+                ctrl,
+                alt,
+                shift,
+                ..
+            } => {
+                // Ignore OS key auto-repeat when the physical key is already held.
+                if !self.pressed_keys.insert(*vk) {
+                    return TriggerAction::None;
+                }
+
+                // 1. Capture modes intercept input cleanly.
+                match self.capture.clone() {
+                    CaptureRequest::Hotkey { slot } => {
+                        if *vk == 0x1B {
+                            self.capture = CaptureRequest::None;
+                            return TriggerAction::CancelCapture;
+                        }
+                        if *vk == 0x08 && !ctrl && !alt && !shift {
+                            self.capture = CaptureRequest::None;
+                            return TriggerAction::ClearBinding(slot);
+                        }
+                        if Self::is_modifier_vk(*vk) {
+                            return TriggerAction::None;
+                        }
+                        self.capture = CaptureRequest::None;
+                        return TriggerAction::CapturedBinding(HotkeyBinding {
+                            vk: *vk,
+                            label: format_binding_label(*vk, *ctrl, *alt, *shift),
+                            ctrl: *ctrl,
+                            alt: *alt,
+                            shift: *shift,
+                            is_mouse: false,
+                        });
+                    }
+                    CaptureRequest::TargetKey => {
+                        if *vk == 0x1B {
+                            self.capture = CaptureRequest::None;
+                            return TriggerAction::CancelCapture;
+                        }
+                        self.capture = CaptureRequest::None;
+                        return TriggerAction::CapturedBinding(HotkeyBinding::key(
+                            *vk,
+                            vk_to_label(*vk),
+                        ));
+                    }
+                    CaptureRequest::PickPoint => {
+                        if *vk == 0x1B {
+                            self.capture = CaptureRequest::None;
+                            return TriggerAction::CancelCapture;
+                        }
+                        return TriggerAction::None;
+                    }
+                    CaptureRequest::None => {}
+                }
+
+                // 2. Panic Stop always wins, even if our own GUI is focused.
+                if let Some(ref panic) = bindings.panic_hotkey {
+                    if panic.matches_event(*vk, *ctrl, *alt, *shift, false) {
+                        return TriggerAction::StopAll;
+                    }
+                }
+
+                // 3. Macro record hotkey
+                if let Some(ref rec) = bindings.macro_record_hotkey {
+                    if rec.matches_event(*vk, *ctrl, *alt, *shift, false) {
+                        return if running.macro_rec {
+                            TriggerAction::StopRecording
+                        } else {
+                            TriggerAction::StartRecording
+                        };
+                    }
+                }
+
+                // 4. Module hotkeys
+                self.check_module_down(
+                    ModuleKind::Mouse,
+                    bindings.mouse_hotkey.as_ref(),
+                    bindings.mouse_mode,
+                    running.mouse,
+                    *vk,
+                    *ctrl,
+                    *alt,
+                    *shift,
+                    false,
+                    own_app_focused,
+                )
+                .or_else(|| {
+                    self.check_module_down(
+                        ModuleKind::Keyboard,
+                        bindings.keyboard_hotkey.as_ref(),
+                        bindings.keyboard_mode,
+                        running.keyboard,
+                        *vk,
+                        *ctrl,
+                        *alt,
+                        *shift,
+                        false,
+                        own_app_focused,
+                    )
+                })
+                .or_else(|| {
+                    self.check_module_down(
+                        ModuleKind::Macro,
+                        bindings.macro_play_hotkey.as_ref(),
+                        bindings.macro_mode,
+                        running.macro_run,
+                        *vk,
+                        *ctrl,
+                        *alt,
+                        *shift,
+                        false,
+                        own_app_focused,
+                    )
+                })
+                .unwrap_or(TriggerAction::None)
+            }
+            RawInputEvent::KeyUp { vk, .. } => {
+                self.pressed_keys.remove(vk);
+
+                if !matches!(self.capture, CaptureRequest::None) {
+                    return TriggerAction::None;
+                }
+
+                // Release stops any Hold-mode module bound to this VK.
+                if bindings.mouse_mode == TriggerMode::Hold && running.mouse {
+                    if let Some(ref hk) = bindings.mouse_hotkey {
+                        if !hk.is_mouse && hk.vk == *vk {
+                            return TriggerAction::Stop(ModuleKind::Mouse);
+                        }
+                    }
+                }
+                if bindings.keyboard_mode == TriggerMode::Hold && running.keyboard {
+                    if let Some(ref hk) = bindings.keyboard_hotkey {
+                        if !hk.is_mouse && hk.vk == *vk {
+                            return TriggerAction::Stop(ModuleKind::Keyboard);
+                        }
+                    }
+                }
+                if bindings.macro_mode == TriggerMode::Hold && running.macro_run {
+                    if let Some(ref hk) = bindings.macro_play_hotkey {
+                        if !hk.is_mouse && hk.vk == *vk {
+                            return TriggerAction::Stop(ModuleKind::Macro);
+                        }
+                    }
+                }
+                TriggerAction::None
+            }
+            RawInputEvent::MouseDown { button_vk, x, y } => {
+                if let CaptureRequest::PickPoint = self.capture {
+                    if *button_vk == 0x01 {
+                        self.capture = CaptureRequest::None;
+                        return TriggerAction::CapturedPoint { x: *x, y: *y };
+                    }
+                    return TriggerAction::None;
+                }
+                if let CaptureRequest::Hotkey { .. } = self.capture {
+                    // Allow binding side mouse buttons (M4/M5) and middle mouse button.
+                    if matches!(*button_vk, 0x04 | 0x05 | 0x06) {
+                        self.capture = CaptureRequest::None;
+                        return TriggerAction::CapturedBinding(HotkeyBinding {
+                            vk: *button_vk,
+                            label: vk_to_label(*button_vk),
+                            ctrl: false,
+                            alt: false,
+                            shift: false,
+                            is_mouse: true,
+                        });
+                    }
+                    return TriggerAction::None;
+                }
+
+                if !self.pressed_keys.insert(*button_vk | 0x8000) {
+                    return TriggerAction::None;
+                }
+
+                self.check_module_down(
+                    ModuleKind::Mouse,
+                    bindings.mouse_hotkey.as_ref(),
+                    bindings.mouse_mode,
+                    running.mouse,
+                    *button_vk,
+                    false,
+                    false,
+                    false,
+                    true,
+                    own_app_focused,
+                )
+                .or_else(|| {
+                    self.check_module_down(
+                        ModuleKind::Keyboard,
+                        bindings.keyboard_hotkey.as_ref(),
+                        bindings.keyboard_mode,
+                        running.keyboard,
+                        *button_vk,
+                        false,
+                        false,
+                        false,
+                        true,
+                        own_app_focused,
+                    )
+                })
+                .or_else(|| {
+                    self.check_module_down(
+                        ModuleKind::Macro,
+                        bindings.macro_play_hotkey.as_ref(),
+                        bindings.macro_mode,
+                        running.macro_run,
+                        *button_vk,
+                        false,
+                        false,
+                        false,
+                        true,
+                        own_app_focused,
+                    )
+                })
+                .unwrap_or(TriggerAction::None)
+            }
+            RawInputEvent::MouseUp { button_vk, .. } => {
+                self.pressed_keys.remove(&(*button_vk | 0x8000));
+                if bindings.mouse_mode == TriggerMode::Hold && running.mouse {
+                    if let Some(ref hk) = bindings.mouse_hotkey {
+                        if hk.is_mouse && hk.vk == *button_vk {
+                            return TriggerAction::Stop(ModuleKind::Mouse);
+                        }
+                    }
+                }
+                if bindings.keyboard_mode == TriggerMode::Hold && running.keyboard {
+                    if let Some(ref hk) = bindings.keyboard_hotkey {
+                        if hk.is_mouse && hk.vk == *button_vk {
+                            return TriggerAction::Stop(ModuleKind::Keyboard);
+                        }
+                    }
+                }
+                if bindings.macro_mode == TriggerMode::Hold && running.macro_run {
+                    if let Some(ref hk) = bindings.macro_play_hotkey {
+                        if hk.is_mouse && hk.vk == *button_vk {
+                            return TriggerAction::Stop(ModuleKind::Macro);
+                        }
+                    }
+                }
+                TriggerAction::None
+            }
+            RawInputEvent::MouseMove { .. } => TriggerAction::None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_module_down(
+        &self,
+        module: ModuleKind,
+        binding: Option<&HotkeyBinding>,
+        mode: TriggerMode,
+        is_running: bool,
+        vk: u16,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        is_mouse: bool,
+        own_app_focused: bool,
+    ) -> Option<TriggerAction> {
+        let hk = binding?;
+        if !hk.matches_event(vk, ctrl, alt, shift, is_mouse) {
+            return None;
+        }
+        match mode {
+            TriggerMode::Toggle => {
+                if is_running {
+                    // Stop ALWAYS wins, even when our own GUI is focused.
+                    Some(TriggerAction::Stop(module))
+                } else if own_app_focused {
+                    Some(TriggerAction::BlockedSelfFocus)
+                } else {
+                    Some(TriggerAction::Start(module))
+                }
+            }
+            TriggerMode::Hold => {
+                if own_app_focused {
+                    Some(TriggerAction::BlockedSelfFocus)
+                } else if !is_running {
+                    Some(TriggerAction::Start(module))
+                } else {
+                    Some(TriggerAction::None)
+                }
+            }
+        }
+    }
+}
+
+pub fn format_binding_label(vk: u16, ctrl: bool, alt: bool, shift: bool) -> String {
+    let mut parts = Vec::with_capacity(4);
+    if ctrl {
+        parts.push("CTRL".to_string());
+    }
+    if alt {
+        parts.push("ALT".to_string());
+    }
+    if shift {
+        parts.push("SHIFT".to_string());
+    }
+    parts.push(vk_to_label(vk));
+    parts.join(" + ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kd(vk: u16) -> RawInputEvent {
+        RawInputEvent::KeyDown {
+            vk,
+            extended: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        }
+    }
+
+    fn ku(vk: u16) -> RawInputEvent {
+        RawInputEvent::KeyUp {
+            vk,
+            extended: false,
+        }
+    }
+
+    #[test]
+    fn toggle_blocks_start_when_self_focused_but_allows_stop() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let idle = ModuleRunningFlags::default();
+        let running = ModuleRunningFlags {
+            mouse: true,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            sm.process_event(&kd(0x75), &bindings, &idle, true),
+            TriggerAction::BlockedSelfFocus
+        );
+        sm.process_event(&ku(0x75), &bindings, &idle, true);
+        assert_eq!(
+            sm.process_event(&kd(0x75), &bindings, &running, true),
+            TriggerAction::Stop(ModuleKind::Mouse)
+        );
+    }
+
+    #[test]
+    fn hold_mode_starts_on_down_ignores_repeat_and_stops_on_up() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings {
+            mouse_mode: TriggerMode::Hold,
+            ..Default::default()
+        };
+        let idle = ModuleRunningFlags::default();
+        let running = ModuleRunningFlags {
+            mouse: true,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            sm.process_event(&kd(0x75), &bindings, &idle, false),
+            TriggerAction::Start(ModuleKind::Mouse)
+        );
+        // Repeat while held must be ignored.
+        assert_eq!(
+            sm.process_event(&kd(0x75), &bindings, &running, false),
+            TriggerAction::None
+        );
+        assert_eq!(
+            sm.process_event(&ku(0x75), &bindings, &running, false),
+            TriggerAction::Stop(ModuleKind::Mouse)
+        );
+    }
+
+    #[test]
+    fn panic_stop_always_wins_even_in_own_gui() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let running = ModuleRunningFlags {
+            mouse: true,
+            keyboard: true,
+            macro_run: true,
+            macro_rec: false,
+        };
+        assert_eq!(
+            sm.process_event(&kd(0x7B), &bindings, &running, true),
+            TriggerAction::StopAll
+        );
+    }
+
+    #[test]
+    fn capture_mode_handles_combo_cancel_and_clear() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let idle = ModuleRunningFlags::default();
+
+        sm.set_capture(CaptureRequest::Hotkey {
+            slot: "mouse".to_string(),
+        });
+        assert_eq!(
+            sm.process_event(&kd(0x1B), &bindings, &idle, true),
+            TriggerAction::CancelCapture
+        );
+        sm.process_event(&ku(0x1B), &bindings, &idle, true);
+
+        sm.set_capture(CaptureRequest::Hotkey {
+            slot: "mouse".to_string(),
+        });
+        assert_eq!(
+            sm.process_event(&kd(0x08), &bindings, &idle, true),
+            TriggerAction::ClearBinding("mouse".to_string())
+        );
+        sm.process_event(&ku(0x08), &bindings, &idle, true);
+
+        sm.set_capture(CaptureRequest::Hotkey {
+            slot: "mouse".to_string(),
+        });
+        let action = sm.process_event(
+            &RawInputEvent::KeyDown {
+                vk: 0x47,
+                extended: false,
+                ctrl: true,
+                alt: false,
+                shift: true,
+            },
+            &bindings,
+            &idle,
+            true,
+        );
+        assert_eq!(
+            action,
+            TriggerAction::CapturedBinding(HotkeyBinding {
+                vk: 0x47,
+                label: "CTRL + SHIFT + G".to_string(),
+                ctrl: true,
+                alt: false,
+                shift: true,
+                is_mouse: false,
+            })
+        );
+    }
+
+    #[test]
+    fn pick_point_captures_left_click_coordinates() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let idle = ModuleRunningFlags::default();
+
+        sm.set_capture(CaptureRequest::PickPoint);
+        let action = sm.process_event(
+            &RawInputEvent::MouseDown {
+                button_vk: 0x01,
+                x: 960,
+                y: 540,
+            },
+            &bindings,
+            &idle,
+            false,
+        );
+        assert_eq!(action, TriggerAction::CapturedPoint { x: 960, y: 540 });
+        assert_eq!(*sm.capture_mode(), CaptureRequest::None);
+    }
+
+    #[test]
+    fn capture_supports_side_mouse_button_m4() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let idle = ModuleRunningFlags::default();
+
+        sm.set_capture(CaptureRequest::Hotkey {
+            slot: "mouse".to_string(),
+        });
+        let action = sm.process_event(
+            &RawInputEvent::MouseDown {
+                button_vk: 0x05,
+                x: 0,
+                y: 0,
+            },
+            &bindings,
+            &idle,
+            true,
+        );
+        assert_eq!(
+            action,
+            TriggerAction::CapturedBinding(HotkeyBinding {
+                vk: 0x05,
+                label: "M4".to_string(),
+                ctrl: false,
+                alt: false,
+                shift: false,
+                is_mouse: true,
+            })
+        );
+    }
+
+    #[test]
+    fn mouse_hold_mode_stops_on_release() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings {
+            mouse_hotkey: Some(HotkeyBinding {
+                vk: 0x06,
+                label: "M5".to_string(),
+                ctrl: false,
+                alt: false,
+                shift: false,
+                is_mouse: true,
+            }),
+            mouse_mode: TriggerMode::Hold,
+            ..Default::default()
+        };
+        let idle = ModuleRunningFlags::default();
+        let running = ModuleRunningFlags {
+            mouse: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            sm.process_event(
+                &RawInputEvent::MouseDown {
+                    button_vk: 0x06,
+                    x: 10,
+                    y: 20
+                },
+                &bindings,
+                &idle,
+                false
+            ),
+            TriggerAction::Start(ModuleKind::Mouse)
+        );
+        assert_eq!(
+            sm.process_event(
+                &RawInputEvent::MouseUp {
+                    button_vk: 0x06,
+                    x: 10,
+                    y: 20
+                },
+                &bindings,
+                &running,
+                false
+            ),
+            TriggerAction::Stop(ModuleKind::Mouse)
+        );
+    }
+}

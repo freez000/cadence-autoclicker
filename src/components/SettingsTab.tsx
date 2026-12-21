@@ -1,4 +1,4 @@
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import {
   AppWindow,
   CircleAlert,
@@ -44,6 +44,8 @@ interface SettingsTabProps {
   onDeleteProfile: (id: string) => void;
   onExportProfile: (id: string) => Promise<string>;
   onImportProfile: (json: string) => Promise<void>;
+  onExportProfileFile: (id: string) => Promise<string | null>;
+  onImportProfileFile: () => Promise<string | null>;
   onStartCaptureSlot: (slot: string) => void;
   onTestPulse: (kind: "mouse" | "key", code: string, vk: number | null) => void;
   pressedButton: MouseButtonKind | null;
@@ -62,6 +64,8 @@ export function SettingsTab({
   onDeleteProfile,
   onExportProfile,
   onImportProfile,
+  onExportProfileFile,
+  onImportProfileFile,
   onStartCaptureSlot,
   onTestPulse,
   pressedButton,
@@ -69,11 +73,25 @@ export function SettingsTab({
   strings,
 }: SettingsTabProps) {
   const [section, setSection] = useState<SettingsSection>("motion");
-  const [jsonBuffer, setJsonBuffer] = useState("");
-  const [importError, setImportError] = useState<string | null>(null);
-
   const activeProfile =
     store.profiles.find((p) => p.id === store.active_profile_id) ?? store.profiles[0];
+  const activeProfileJson = useMemo(() => JSON.stringify(activeProfile, null, 2), [activeProfile]);
+  const [jsonBuffer, setJsonBuffer] = useState<string>(activeProfileJson);
+  const [jsonDirty, setJsonDirty] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [fileStatus, setFileStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    setJsonDirty(false);
+    setJsonBuffer(activeProfileJson);
+    setImportError(null);
+  }, [activeProfile.id]);
+
+  useEffect(() => {
+    if (!jsonDirty) {
+      setJsonBuffer(activeProfileJson);
+    }
+  }, [activeProfileJson, jsonDirty]);
 
   function updateUi(patch: Partial<AppConfigStore["ui"]>) {
     onUpdateStore({ ...store, ui: { ...store.ui, ...patch } });
@@ -161,89 +179,101 @@ export function SettingsTab({
                 </button>
               </div>
               <div className="profiles-cards-scroll">
-                {store.profiles.map((p) => (
-                  <div
-                    key={p.id}
-                    className="row"
-                    style={{
-                      padding: "8px 10px",
-                      border: "1px solid",
-                      borderColor:
-                        p.id === store.active_profile_id ? "var(--mono-7)" : "var(--border-subtle)",
-                      borderRadius: "var(--radius-ctrl)",
-                      background: "var(--bg-surface)",
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 500, color: "var(--ink-peak)" }}>{p.name}</div>
-                      <div className="telemetry-sub">
-                        {p.mouse.cps} CPS / {p.keyboard.target_label} / {p.macro_config.macros.length} macros
+                {store.profiles.map((p) => {
+                  const isActive = p.id === store.active_profile_id;
+                  return (
+                    <div key={p.id} className="profile-card" data-active={isActive}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 500, color: "var(--ink-peak)" }}>{p.name}</div>
+                        <div className="telemetry-sub">
+                          {p.mouse.cps} CPS / {p.keyboard.target_label} / {p.macro_config.macros.length} macros
+                        </div>
                       </div>
-                    </div>
-                    <div className="row-inline">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => onUpdateStore({ ...store, active_profile_id: p.id })}
-                      >
-                        {p.id === store.active_profile_id ? strings.active : "Load"}
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={() => onDuplicateProfile(p.id)}
-                        aria-label={strings.duplicate}
-                      >
-                        <Layers size={13} strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={strings.exportJson}
-                        onClick={async () => {
-                          setJsonBuffer(await onExportProfile(p.id));
-                          setImportError(null);
-                        }}
-                      >
-                        <Download size={13} strokeWidth={1.75} />
-                      </button>
-                      {store.profiles.length > 1 && (
+                      <div className="row-inline" style={{ flexShrink: 0 }}>
+                        {isActive ? (
+                          <span className="profile-active-badge" data-testid="profile-active-badge">
+                            <span className="profile-active-dot" aria-hidden="true" />
+                            {strings.active}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onUpdateStore({ ...store, active_profile_id: p.id })}
+                          >
+                            Load
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="icon-btn icon-btn--danger"
-                          aria-label={strings.delete}
-                          onClick={() => onDeleteProfile(p.id)}
+                          className="icon-btn"
+                          onClick={() => onDuplicateProfile(p.id)}
+                          aria-label={strings.duplicate}
                         >
-                          <Trash2 size={13} strokeWidth={1.75} />
+                          <Layers size={13} strokeWidth={1.75} />
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={strings.exportJson}
+                          onClick={async () => {
+                            setJsonBuffer(await onExportProfile(p.id));
+                            setJsonDirty(true);
+                            setImportError(null);
+                          }}
+                        >
+                          <Download size={13} strokeWidth={1.75} />
+                        </button>
+                        {store.profiles.length > 1 && (
+                          <button
+                            type="button"
+                            className="icon-btn icon-btn--danger"
+                            aria-label={strings.delete}
+                            onClick={() => onDeleteProfile(p.id)}
+                          >
+                            <Trash2 size={13} strokeWidth={1.75} />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               <div className="section-block json-panel-fill">
-                <span className="section-title" style={{ flexShrink: 0 }}>
-                  {strings.importJson} / {strings.exportJson}
-                </span>
+                <div className="row" style={{ flexShrink: 0 }}>
+                  <span className="section-title">
+                    {strings.importJson} / {strings.exportJson}
+                  </span>
+                  {fileStatus && (
+                    <span className="telemetry-sub" style={{ color: "#86efac", fontSize: 11 }}>
+                      {fileStatus}
+                    </span>
+                  )}
+                </div>
                 <JsonCodeEditor
                   ariaLabel="Profile JSON editor"
                   placeholder={strings.importPlaceholder}
                   value={jsonBuffer}
-                  onChange={setJsonBuffer}
+                  onChange={(val) => {
+                    setJsonDirty(true);
+                    setJsonBuffer(val);
+                  }}
                 />
                 {importError && (
                   <p className="section-hint" style={{ color: "var(--accent-red)", flexShrink: 0 }}>
                     {importError}
                   </p>
                 )}
-                <div className="row-inline" style={{ flexShrink: 0 }}>
+                <div className="row-inline" style={{ flexShrink: 0, flexWrap: "wrap", gap: 6 }}>
                   <button
                     type="button"
                     className="btn btn-sm"
                     onClick={async () => {
                       try {
                         setImportError(null);
+                        setFileStatus(null);
                         await onImportProfile(jsonBuffer);
+                        setJsonDirty(false);
                       } catch (err) {
                         setImportError(String(err));
                       }
@@ -252,6 +282,54 @@ export function SettingsTab({
                     <Upload size={12} strokeWidth={1.75} />
                     <span>{strings.importJson}</span>
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      try {
+                        setImportError(null);
+                        const name = await onImportProfileFile();
+                        if (name) {
+                          setJsonDirty(false);
+                          setFileStatus(`${strings.importedFile}: ${name}`);
+                        }
+                      } catch (err) {
+                        setImportError(String(err));
+                      }
+                    }}
+                  >
+                    <Upload size={12} strokeWidth={1.75} />
+                    <span>{strings.importFile}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      try {
+                        setImportError(null);
+                        const name = await onExportProfileFile(activeProfile.id);
+                        if (name) setFileStatus(`${strings.exportedFile}: ${name}`);
+                      } catch (err) {
+                        setImportError(String(err));
+                      }
+                    }}
+                  >
+                    <Download size={12} strokeWidth={1.75} />
+                    <span>{strings.exportFile}</span>
+                  </button>
+                  {jsonDirty && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => {
+                        setJsonDirty(false);
+                        setJsonBuffer(activeProfileJson);
+                        setImportError(null);
+                      }}
+                    >
+                      <span>{strings.resetJson}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </>

@@ -9,12 +9,16 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleDot,
   Clock,
   Copy,
   Crosshair,
+  Download,
   GripVertical,
   Keyboard as KeyboardIcon,
+  Layers,
   Minus,
   MousePointerClick,
   Pencil,
@@ -23,6 +27,8 @@ import {
   RefreshCw,
   Square,
   Trash2,
+  Ungroup,
+  Upload,
 } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
@@ -59,6 +65,8 @@ interface MacroTabProps {
   onStartCaptureRecordHotkey: () => void;
   onStartCaptureStepKey: (stepId: string) => void;
   onStartPickStepPoint: (stepId: string) => void;
+  onExportSequenceFile: (macroId: string) => Promise<string | null>;
+  onImportSequenceFile: () => Promise<string | null>;
   strings: I18nStrings;
 }
 
@@ -77,7 +85,7 @@ function stepSummary(
 ): {
   title: string;
   sub: string;
-  kind: "mouse" | "key" | "delay";
+  kind: "mouse" | "key" | "delay" | "group";
 } {
   switch (step.type) {
     case "mouse_click": {
@@ -106,6 +114,12 @@ function stepSummary(
         kind: "mouse",
       };
     }
+    case "group":
+      return {
+        title: step.name,
+        sub: `${step.steps.length} ${strings.blockStepsLabel}`,
+        kind: "group",
+      };
     case "key_tap":
       return {
         title: formatKeyStepLabel(step),
@@ -131,11 +145,13 @@ function setDelayAfter(step: MacroStep, ms: number): MacroStep {
 }
 
 function getRepeat(step: MacroStep): number {
-  return step.type === "key_tap" || step.type === "mouse_click" ? Math.max(1, step.repeat) : 1;
+  return step.type === "key_tap" || step.type === "mouse_click" || step.type === "group"
+    ? Math.max(1, step.repeat)
+    : 1;
 }
 
 function setRepeat(step: MacroStep, repeat: number): MacroStep {
-  if (step.type !== "key_tap" && step.type !== "mouse_click") return step;
+  if (step.type !== "key_tap" && step.type !== "mouse_click" && step.type !== "group") return step;
   return { ...step, repeat: Math.max(1, Math.min(999, repeat)) };
 }
 
@@ -153,6 +169,35 @@ function makeStepId(): string {
   return `step-${Date.now()}-${stepSeq}`;
 }
 
+function retagClonedStep(step: MacroStep): MacroStep {
+  const clone = JSON.parse(JSON.stringify(step)) as MacroStep;
+  clone.id = makeStepId();
+  if (clone.type === "group") {
+    clone.steps = clone.steps.map(retagClonedStep);
+  }
+  return clone;
+}
+
+function computeStepDurationMs(s: MacroStep): number {
+  if (!s.enabled) return 0;
+  if (s.type === "delay") return s.ms;
+  if (s.type === "mouse_path") {
+    return s.points.reduce((sum, pt) => sum + pt.dt_ms, 0) + s.delay_after_ms;
+  }
+  if (s.type === "group") {
+    const reps = Math.max(1, s.repeat);
+    const body = s.steps.reduce((sum, c) => sum + computeStepDurationMs(c), 0);
+    return reps * body + (reps - 1) * 35 + s.delay_after_ms;
+  }
+  const reps = getRepeat(s);
+  const interGap = reps > 1 ? (reps - 1) * 35 : 0;
+  const body =
+    s.type === "key_tap" ? reps * s.dwell_ms + interGap : s.type === "mouse_click" ? interGap : 0;
+  return body + s.delay_after_ms;
+}
+
+const MAX_INLINE_PATH_POINTS = 60;
+
 export function MacroTab({
   config,
   telemetry,
@@ -166,12 +211,55 @@ export function MacroTab({
   onStartCaptureRecordHotkey,
   onStartCaptureStepKey,
   onStartPickStepPoint,
+  onExportSequenceFile,
+  onImportSequenceFile,
   strings,
 }: MacroTabProps) {
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameText, setRenameText] = useState("");
   const [quickInputVal, setQuickInputVal] = useState("");
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [showAllPointsIds, setShowAllPointsIds] = useState<Set<string>>(() => new Set());
+  const [fileToast, setFileToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  function showToast(text: string, isError = false) {
+    setFileToast({ text, isError });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setFileToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  }
+
+  function toggleExpand(id: string) {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleShowAllPoints(id: string) {
+    setShowAllPointsIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   // Record sub-menu popover state
   const [recMenuOpen, setRecMenuOpen] = useState(false);
@@ -453,13 +541,125 @@ export function MacroTab({
   function duplicateStep(index: number) {
     const orig = activeMacro.steps[index];
     if (!orig) return;
-    const copy: MacroStep = { ...orig, id: makeStepId() };
+    const copy = retagClonedStep(orig);
     updateActiveMacro((m) => {
       const next = [...m.steps];
       next.splice(index + 1, 0, copy);
       return { ...m, steps: next };
     });
     setSelectedStepId(copy.id);
+  }
+
+  function decomposeStepAt(index: number) {
+    const target = activeMacro.steps[index];
+    if (!target) return;
+    let expanded: MacroStep[] = [];
+    if (target.type === "group") {
+      expanded = target.steps.map(retagClonedStep);
+    } else if (target.type === "mouse_path") {
+      if (target.points.length === 0) {
+        deleteStep(target.id);
+        return;
+      }
+      expanded = target.points.map((pt, i) => ({
+        type: "mouse_move" as const,
+        id: makeStepId(),
+        x: pt.x,
+        y: pt.y,
+        delay_after_ms:
+          i + 1 < target.points.length ? target.points[i + 1].dt_ms : target.delay_after_ms,
+        enabled: target.enabled,
+      }));
+    } else {
+      return;
+    }
+    updateActiveMacro((m) => {
+      const next = [...m.steps];
+      next.splice(index, 1, ...expanded);
+      return { ...m, steps: next };
+    });
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(target.id);
+      return next;
+    });
+    setSelectedStepId(expanded[0]?.id ?? null);
+  }
+
+  function wrapAllStepsAsBlock() {
+    if (activeMacro.steps.length < 2) return;
+    const flatChildren: MacroStep[] = [];
+    for (const s of activeMacro.steps) {
+      if (s.type === "group") {
+        flatChildren.push(...s.steps.map(retagClonedStep));
+      } else {
+        flatChildren.push(retagClonedStep(s));
+      }
+    }
+    const block: MacroStep = {
+      type: "group",
+      id: makeStepId(),
+      name: `${strings.blockLabel} 1`,
+      steps: flatChildren,
+      repeat: 1,
+      delay_after_ms: 0,
+      enabled: true,
+    };
+    updateActiveMacro((m) => ({ ...m, steps: [block] }));
+    setSelectedStepId(block.id);
+    setExpandedIds((prev) => new Set(prev).add(block.id));
+  }
+
+  function updateGroupChild(groupId: string, childIdx: number, updater: (c: MacroStep) => MacroStep) {
+    updateActiveMacro((m) => ({
+      ...m,
+      steps: m.steps.map((s) =>
+        s.id === groupId && s.type === "group"
+          ? {
+              ...s,
+              steps: s.steps.map((c, i) => (i === childIdx ? updater(c) : c)),
+            }
+          : s
+      ),
+    }));
+  }
+
+  function deleteGroupChild(groupId: string, childIdx: number) {
+    updateActiveMacro((m) => ({
+      ...m,
+      steps: m.steps.map((s) =>
+        s.id === groupId && s.type === "group"
+          ? { ...s, steps: s.steps.filter((_, i) => i !== childIdx) }
+          : s
+      ),
+    }));
+  }
+
+  function deletePathPoint(
+    ownerStepId: string,
+    groupChildIdx: number | null,
+    pointIdx: number
+  ) {
+    updateActiveMacro((m) => ({
+      ...m,
+      steps: m.steps.map((s) => {
+        if (s.id !== ownerStepId) return s;
+        if (groupChildIdx === null && s.type === "mouse_path") {
+          return { ...s, points: s.points.filter((_, i) => i !== pointIdx) };
+        }
+        if (groupChildIdx !== null && s.type === "group") {
+          return {
+            ...s,
+            steps: s.steps.map((c, ci) =>
+              ci === groupChildIdx && c.type === "mouse_path"
+                ? { ...c, points: c.points.filter((_, i) => i !== pointIdx) }
+                : c
+            ),
+          };
+        }
+        return s;
+      }),
+    }));
   }
 
   function deleteStep(id: string) {
@@ -511,22 +711,14 @@ export function MacroTab({
       record_delays: config.record_delays,
       record_mouse_moves: config.record_mouse_moves,
       append: config.record_append,
+      as_block: config.record_as_block,
     });
   }
 
-  const totalDurationMs = activeMacro.steps.reduce((acc, s) => {
-    if (!s.enabled) return acc;
-    if (s.type === "delay") return acc + s.ms;
-    if (s.type === "mouse_path") {
-      const pathMs = s.points.reduce((sum, pt) => sum + pt.dt_ms, 0);
-      return acc + pathMs + s.delay_after_ms;
-    }
-    const reps = getRepeat(s);
-    const interGap = reps > 1 ? (reps - 1) * 35 : 0;
-    const body =
-      s.type === "key_tap" ? reps * s.dwell_ms + interGap : s.type === "mouse_click" ? interGap : 0;
-    return acc + body + s.delay_after_ms;
-  }, 0);
+  const totalDurationMs = activeMacro.steps.reduce(
+    (acc, s) => acc + computeStepDurationMs(s),
+    0
+  );
 
   const stopKeyLabel = config.record_hotkey?.label ?? "F9";
 
@@ -605,6 +797,52 @@ export function MacroTab({
                 <Trash2 size={12} strokeWidth={1.75} />
               </button>
             </MonoTooltip>
+          )}
+          <span className="macro-toolbar-sep" aria-hidden="true" />
+          <MonoTooltip text={strings.importSequence} placement="bottom">
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 25, height: 25 }}
+              aria-label={strings.importSequence}
+              onClick={async () => {
+                try {
+                  const res = await onImportSequenceFile();
+                  if (res) showToast(`${strings.importedFile}: ${res}`);
+                } catch (err) {
+                  showToast(String(err), true);
+                }
+              }}
+            >
+              <Upload size={12} strokeWidth={1.75} />
+            </button>
+          </MonoTooltip>
+          <MonoTooltip text={strings.exportSequence} placement="bottom">
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 25, height: 25 }}
+              aria-label={strings.exportSequence}
+              onClick={async () => {
+                try {
+                  const res = await onExportSequenceFile(activeMacro.id);
+                  if (res) showToast(`${strings.exportedFile}: ${res}`);
+                } catch (err) {
+                  showToast(String(err), true);
+                }
+              }}
+            >
+              <Download size={12} strokeWidth={1.75} />
+            </button>
+          </MonoTooltip>
+          {fileToast && (
+            <span
+              className="macro-file-toast"
+              data-error={Boolean(fileToast.isError)}
+              role="status"
+            >
+              {fileToast.text}
+            </span>
           )}
         </div>
 
@@ -760,6 +998,12 @@ export function MacroTab({
                   label={strings.recordMoves}
                 />
 
+                <ToggleSwitch
+                  checked={config.record_as_block}
+                  onChange={(record_as_block) => onChange({ ...config, record_as_block })}
+                  label={strings.recordAsBlock}
+                />
+
                 <p className="macro-rec-note">
                   <span className="macro-rec-dot" aria-hidden="true" />
                   <span>{strings.recHintPrefix}</span>
@@ -838,6 +1082,19 @@ export function MacroTab({
             >
               {strings.addDelay}
             </button>
+            {activeMacro.steps.length >= 2 && (
+              <MonoTooltip text={strings.groupAllSteps} placement="bottom">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 25, height: 25 }}
+                  aria-label={strings.groupAllSteps}
+                  onClick={wrapAllStepsAsBlock}
+                >
+                  <Layers size={12} strokeWidth={1.75} />
+                </button>
+              </MonoTooltip>
+            )}
           </div>
 
           <div className="macro-list-head">
@@ -863,187 +1120,392 @@ export function MacroTab({
                 const isExecuting = telemetry.macro_step_index === idx && telemetry.macro_running;
                 const isDragging = dragActiveId === step.id;
                 const rep = getRepeat(step);
-                const hasRepeat = step.type === "key_tap" || step.type === "mouse_click";
+                const hasRepeat =
+                  step.type === "key_tap" || step.type === "mouse_click" || step.type === "group";
                 const afterMs = getDelayAfter(step);
+                const isExpandable = step.type === "group" || step.type === "mouse_path";
+                const isExpanded = isExpandable && expandedIds.has(step.id);
                 return (
-                  <div
-                    key={step.id}
-                    ref={(el) => {
-                      if (el) rowRefs.current.set(step.id, el);
-                      else rowRefs.current.delete(step.id);
-                    }}
-                    className="macro-row"
-                    data-selected={isSelected}
-                    data-executing={isExecuting}
-                    data-muted={!step.enabled}
-                    data-dragging={isDragging}
-                    style={
-                      isDragging
-                        ? { transform: `translateY(${dragOffsetY}px)` }
-                        : undefined
-                    }
-                    onClick={() => setSelectedStepId(step.id)}
-                  >
-                    <span
-                      className="row-inline"
-                      style={{ justifyContent: "center" }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        className="macro-mute-btn"
-                        data-enabled={step.enabled}
-                        aria-label={step.enabled ? strings.stepDisabled : strings.stepEnabled}
-                        aria-pressed={step.enabled}
-                        onClick={() => updateStep({ ...step, enabled: !step.enabled })}
-                      >
-                        {step.enabled ? <Check size={10} strokeWidth={2.5} /> : null}
-                      </button>
-                    </span>
-                    <span
-                      className="tabular macro-drag-handle"
-                      data-drag-handle="true"
-                      aria-label={`Drag step ${idx + 1}`}
-                      style={{ fontSize: 10, opacity: 0.65, justifyContent: "center" }}
-                      onPointerDown={(e) => beginPointerDrag(step.id, e)}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <GripVertical size={11} strokeWidth={1.75} />
-                      {String(idx + 1).padStart(2, "0")}
-                    </span>
-                    <span style={{ display: "inline-flex", justifyContent: "center" }}>
-                      {info.kind === "mouse" ? (
-                        <MousePointerClick size={12} strokeWidth={1.75} />
-                      ) : info.kind === "key" ? (
-                        <KeyboardIcon size={12} strokeWidth={1.75} />
-                      ) : (
-                        <Clock size={12} strokeWidth={1.75} />
-                      )}
-                    </span>
-                    <span
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 6,
-                        minWidth: 0,
-                        overflow: "hidden",
+                  <div key={step.id} className="macro-row-wrap">
+                    <div
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(step.id, el);
+                        else rowRefs.current.delete(step.id);
                       }}
+                      className="macro-row"
+                      data-selected={isSelected}
+                      data-executing={isExecuting}
+                      data-muted={!step.enabled}
+                      data-dragging={isDragging}
+                      data-block={step.type === "group"}
+                      style={
+                        isDragging
+                          ? { transform: `translateY(${dragOffsetY}px)` }
+                          : undefined
+                      }
+                      onClick={() => setSelectedStepId(step.id)}
                     >
                       <span
+                        className="row-inline"
+                        style={{ justifyContent: "center" }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="macro-mute-btn"
+                          data-enabled={step.enabled}
+                          aria-label={step.enabled ? strings.stepDisabled : strings.stepEnabled}
+                          aria-pressed={step.enabled}
+                          onClick={() => updateStep({ ...step, enabled: !step.enabled })}
+                        >
+                          {step.enabled ? <Check size={10} strokeWidth={2.5} /> : null}
+                        </button>
+                      </span>
+                      <span
+                        className="tabular macro-drag-handle"
+                        data-drag-handle="true"
+                        aria-label={`Drag step ${idx + 1}`}
+                        style={{ fontSize: 10, opacity: 0.65, justifyContent: "center" }}
+                        onPointerDown={(e) => beginPointerDrag(step.id, e)}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <GripVertical size={11} strokeWidth={1.75} />
+                        {String(idx + 1).padStart(2, "0")}
+                      </span>
+                      <span style={{ display: "inline-flex", justifyContent: "center" }}>
+                        {info.kind === "group" ? (
+                          <Layers size={12} strokeWidth={1.75} />
+                        ) : info.kind === "mouse" ? (
+                          <MousePointerClick size={12} strokeWidth={1.75} />
+                        ) : info.kind === "key" ? (
+                          <KeyboardIcon size={12} strokeWidth={1.75} />
+                        ) : (
+                          <Clock size={12} strokeWidth={1.75} />
+                        )}
+                      </span>
+                      <span
                         style={{
-                          fontWeight: 500,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 5,
+                          minWidth: 0,
                           overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
                         }}
                       >
-                        {info.title}
-                      </span>
-                      {info.sub && (
-                        <span className="telemetry-sub" style={{ fontSize: 10, flexShrink: 0 }}>
-                          {info.sub}
-                        </span>
-                      )}
-                    </span>
-
-                    <span
-                      style={{ display: "flex", justifyContent: "center" }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {hasRepeat ? (
-                        <span className="macro-rep-pill">
+                        {isExpandable && (
                           <button
                             type="button"
-                            className="macro-rep-btn"
-                            aria-label={`Decrease repeat step ${idx + 1}`}
-                            onClick={() => updateStep(setRepeat(step, rep - 1))}
+                            className="macro-expand-btn"
+                            aria-label={isExpanded ? strings.collapseBlock : strings.expandBlock}
+                            aria-expanded={isExpanded}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleExpand(step.id);
+                            }}
                           >
-                            <Minus size={9} strokeWidth={2} />
+                            {isExpanded ? (
+                              <ChevronDown size={12} strokeWidth={2} />
+                            ) : (
+                              <ChevronRight size={12} strokeWidth={2} />
+                            )}
                           </button>
-                          <span className="tabular" data-testid={`step-repeat-${idx}`}>
-                            x{rep}
-                          </span>
-                          <button
-                            type="button"
-                            className="macro-rep-btn"
-                            aria-label={`Increase repeat step ${idx + 1}`}
-                            onClick={() => updateStep(setRepeat(step, rep + 1))}
-                          >
-                            <Plus size={9} strokeWidth={2} />
-                          </button>
-                        </span>
-                      ) : (
-                        <span className="telemetry-sub" style={{ fontSize: 10 }}>
-                          --
-                        </span>
-                      )}
-                    </span>
-
-                    <span
-                      style={{ display: "flex", justifyContent: "center" }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {step.type !== "delay" ? (
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          className="macro-gap-input"
-                          aria-label={`Delay after step ${idx + 1}`}
-                          value={String(afterMs)}
-                          onChange={(e) => {
-                            const n = parseNumericText(e.target.value, 600_000);
-                            if (n !== null) updateStep(setDelayAfter(step, n));
+                        )}
+                        <span
+                          style={{
+                            fontWeight: step.type === "group" ? 600 : 500,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
                           }}
-                        />
-                      ) : (
-                        <span className="telemetry-sub" style={{ fontSize: 10 }}>
-                          --
+                        >
+                          {info.title}
                         </span>
-                      )}
-                    </span>
+                        {info.sub && (
+                          <span className="telemetry-sub" style={{ fontSize: 10, flexShrink: 0 }}>
+                            {info.sub}
+                          </span>
+                        )}
+                      </span>
 
-                    <span
-                      className="row-inline"
-                      style={{ justifyContent: "flex-end", gap: 1 }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
-                        onClick={() => moveStep(idx, -1)}
-                        aria-label="Move up"
+                      <span
+                        style={{ display: "flex", justifyContent: "center" }}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <ArrowUp size={11} strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
-                        onClick={() => moveStep(idx, 1)}
-                        aria-label="Move down"
+                        {hasRepeat ? (
+                          <span className="macro-rep-pill">
+                            <button
+                              type="button"
+                              className="macro-rep-btn"
+                              aria-label={`Decrease repeat step ${idx + 1}`}
+                              onClick={() => updateStep(setRepeat(step, rep - 1))}
+                            >
+                              <Minus size={9} strokeWidth={2} />
+                            </button>
+                            <span className="tabular" data-testid={`step-repeat-${idx}`}>
+                              x{rep}
+                            </span>
+                            <button
+                              type="button"
+                              className="macro-rep-btn"
+                              aria-label={`Increase repeat step ${idx + 1}`}
+                              onClick={() => updateStep(setRepeat(step, rep + 1))}
+                            >
+                              <Plus size={9} strokeWidth={2} />
+                            </button>
+                          </span>
+                        ) : (
+                          <span className="telemetry-sub" style={{ fontSize: 10 }}>
+                            --
+                          </span>
+                        )}
+                      </span>
+
+                      <span
+                        style={{ display: "flex", justifyContent: "center" }}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <ArrowDown size={11} strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
-                        onClick={() => duplicateStep(idx)}
-                        aria-label={strings.duplicate}
+                        {step.type !== "delay" ? (
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            className="macro-gap-input"
+                            aria-label={`Delay after step ${idx + 1}`}
+                            value={String(afterMs)}
+                            onChange={(e) => {
+                              const n = parseNumericText(e.target.value, 600_000);
+                              if (n !== null) updateStep(setDelayAfter(step, n));
+                            }}
+                          />
+                        ) : (
+                          <span className="telemetry-sub" style={{ fontSize: 10 }}>
+                            --
+                          </span>
+                        )}
+                      </span>
+
+                      <span
+                        className="row-inline"
+                        style={{ justifyContent: "flex-end", gap: 1 }}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <Copy size={11} strokeWidth={1.75} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn icon-btn--danger"
-                        style={{ width: 22, height: 22 }}
-                        onClick={() => deleteStep(step.id)}
-                        aria-label={strings.delete}
-                      >
-                        <Trash2 size={11} strokeWidth={1.75} />
-                      </button>
-                    </span>
+                        {isExpandable && (
+                          <MonoTooltip text={strings.unpackBlock} placement="top">
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 22, height: 22 }}
+                              onClick={() => decomposeStepAt(idx)}
+                              aria-label={strings.unpackBlock}
+                            >
+                              <Ungroup size={11} strokeWidth={1.75} />
+                            </button>
+                          </MonoTooltip>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          onClick={() => moveStep(idx, -1)}
+                          aria-label="Move up"
+                        >
+                          <ArrowUp size={11} strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          onClick={() => moveStep(idx, 1)}
+                          aria-label="Move down"
+                        >
+                          <ArrowDown size={11} strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 22, height: 22 }}
+                          onClick={() => duplicateStep(idx)}
+                          aria-label={strings.duplicate}
+                        >
+                          <Copy size={11} strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn--danger"
+                          style={{ width: 22, height: 22 }}
+                          onClick={() => deleteStep(step.id)}
+                          aria-label={strings.delete}
+                        >
+                          <Trash2 size={11} strokeWidth={1.75} />
+                        </button>
+                      </span>
+                    </div>
+
+                    {isExpanded && step.type === "group" && (
+                      <div className="macro-block-drawer">
+                        {step.steps.map((child, ci) => {
+                          const ciInfo = stepSummary(child, strings);
+                          const childIsPath = child.type === "mouse_path";
+                          const childExpanded = childIsPath && expandedIds.has(child.id);
+                          const childShowAll = childIsPath && showAllPointsIds.has(child.id);
+                          const visiblePts =
+                            childIsPath && !childShowAll
+                              ? child.points.slice(0, MAX_INLINE_PATH_POINTS)
+                              : childIsPath
+                              ? child.points
+                              : [];
+                          return (
+                            <div key={child.id}>
+                              <div className="macro-child-row" data-muted={!child.enabled}>
+                                <button
+                                  type="button"
+                                  className="macro-mute-btn"
+                                  data-enabled={child.enabled}
+                                  aria-label={child.enabled ? strings.stepDisabled : strings.stepEnabled}
+                                  aria-pressed={child.enabled}
+                                  onClick={() =>
+                                    updateGroupChild(step.id, ci, (c) => ({
+                                      ...c,
+                                      enabled: !c.enabled,
+                                    }))
+                                  }
+                                >
+                                  {child.enabled ? <Check size={9} strokeWidth={2.5} /> : null}
+                                </button>
+                                <span className="tabular telemetry-sub" style={{ fontSize: 10 }}>
+                                  {String(idx + 1).padStart(2, "0")}.{ci + 1}
+                                </span>
+                                <span style={{ display: "inline-flex", justifyContent: "center" }}>
+                                  {ciInfo.kind === "mouse" ? (
+                                    <MousePointerClick size={11} strokeWidth={1.75} />
+                                  ) : ciInfo.kind === "key" ? (
+                                    <KeyboardIcon size={11} strokeWidth={1.75} />
+                                  ) : (
+                                    <Clock size={11} strokeWidth={1.75} />
+                                  )}
+                                </span>
+                                <span className="macro-child-title">
+                                  {childIsPath && (
+                                    <button
+                                      type="button"
+                                      className="macro-expand-btn"
+                                      aria-label={childExpanded ? strings.collapseBlock : strings.expandBlock}
+                                      aria-expanded={childExpanded}
+                                      onClick={() => toggleExpand(child.id)}
+                                    >
+                                      {childExpanded ? (
+                                        <ChevronDown size={11} strokeWidth={2} />
+                                      ) : (
+                                        <ChevronRight size={11} strokeWidth={2} />
+                                      )}
+                                    </button>
+                                  )}
+                                  <span>{ciInfo.title}</span>
+                                  {ciInfo.sub && (
+                                    <span className="telemetry-sub" style={{ fontSize: 10 }}>
+                                      {ciInfo.sub}
+                                    </span>
+                                  )}
+                                  {getRepeat(child) > 1 && (
+                                    <span className="telemetry-sub" style={{ fontSize: 10 }}>
+                                      x{getRepeat(child)}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="tabular telemetry-sub" style={{ fontSize: 10, textAlign: "right" }}>
+                                  {getDelayAfter(child) > 0 ? `+${getDelayAfter(child)}ms` : ""}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn--danger"
+                                  style={{ width: 20, height: 20 }}
+                                  aria-label={strings.delete}
+                                  onClick={() => deleteGroupChild(step.id, ci)}
+                                >
+                                  <Trash2 size={10} strokeWidth={1.75} />
+                                </button>
+                              </div>
+                              {childIsPath && childExpanded && (
+                                <div className="macro-block-drawer macro-block-drawer--nested">
+                                  {visiblePts.map((pt, pi) => (
+                                    <div key={`${child.id}-p-${pi}`} className="macro-point-row">
+                                      <span className="tabular telemetry-sub" style={{ fontSize: 9.5 }}>
+                                        #{pi + 1}
+                                      </span>
+                                      <span className="tabular">
+                                        {pt.x}, {pt.y}
+                                      </span>
+                                      <span className="tabular telemetry-sub" style={{ fontSize: 10 }}>
+                                        +{pt.dt_ms}ms
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="icon-btn icon-btn--danger"
+                                        style={{ width: 18, height: 18 }}
+                                        aria-label={strings.delete}
+                                        onClick={() => deletePathPoint(step.id, ci, pi)}
+                                      >
+                                        <Trash2 size={9} strokeWidth={1.75} />
+                                      </button>
+                                    </div>
+                                  ))}
+                                  {child.points.length > MAX_INLINE_PATH_POINTS && !childShowAll && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ghost"
+                                      style={{ height: 22, fontSize: 10.5, alignSelf: "flex-start" }}
+                                      onClick={() => toggleShowAllPoints(child.id)}
+                                    >
+                                      {strings.showAllPoints} {child.points.length} {strings.pointsLabel}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {isExpanded && step.type === "mouse_path" && (
+                      <div className="macro-block-drawer">
+                        {(showAllPointsIds.has(step.id)
+                          ? step.points
+                          : step.points.slice(0, MAX_INLINE_PATH_POINTS)
+                        ).map((pt, pi) => (
+                          <div key={`${step.id}-p-${pi}`} className="macro-point-row">
+                            <span className="tabular telemetry-sub" style={{ fontSize: 10 }}>
+                              {String(idx + 1).padStart(2, "0")}.{pi + 1}
+                            </span>
+                            <span className="tabular">
+                              {pt.x}, {pt.y}
+                            </span>
+                            <span className="tabular telemetry-sub" style={{ fontSize: 10 }}>
+                              +{pt.dt_ms}ms
+                            </span>
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn--danger"
+                              style={{ width: 18, height: 18 }}
+                              aria-label={strings.delete}
+                              onClick={() => deletePathPoint(step.id, null, pi)}
+                            >
+                              <Trash2 size={9} strokeWidth={1.75} />
+                            </button>
+                          </div>
+                        ))}
+                        {step.points.length > MAX_INLINE_PATH_POINTS &&
+                          !showAllPointsIds.has(step.id) && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              style={{ height: 22, fontSize: 10.5, alignSelf: "flex-start" }}
+                              onClick={() => toggleShowAllPoints(step.id)}
+                            >
+                              {strings.showAllPoints} {step.points.length} {strings.pointsLabel}
+                            </button>
+                          )}
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -1345,6 +1807,82 @@ export function MacroTab({
                     value={selectedStep.delay_after_ms}
                     onChange={(delay_after_ms) => updateStep({ ...selectedStep, delay_after_ms })}
                   />
+                </div>
+                <div className="row" style={{ justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const idx = activeMacro.steps.findIndex((s) => s.id === selectedStep.id);
+                      if (idx >= 0) decomposeStepAt(idx);
+                    }}
+                  >
+                    <Ungroup size={12} strokeWidth={1.75} />
+                    <span>{strings.unpackBlock}</span>
+                  </button>
+                </div>
+              </>
+            ) : selectedStep.type === "group" ? (
+              <>
+                <div className="row">
+                  <span className="section-hint">{strings.blockName}</span>
+                  <input
+                    type="text"
+                    className="input"
+                    style={{ width: 132, height: 25, fontSize: 11.5 }}
+                    aria-label={strings.blockName}
+                    value={selectedStep.name}
+                    onChange={(e) => updateStep({ ...selectedStep, name: e.target.value })}
+                  />
+                </div>
+                <div className="row">
+                  <span className="section-hint">{strings.blockStepsLabel}</span>
+                  <span className="telemetry-sub">
+                    {selectedStep.steps.length} {strings.blockStepsLabel}
+                  </span>
+                </div>
+                <div className="row">
+                  <span className="section-hint">{strings.pathDuration}</span>
+                  <span className="telemetry-sub">
+                    {computeStepDurationMs(selectedStep)} ms
+                  </span>
+                </div>
+                <div className="row">
+                  <span className="section-hint">{strings.repeat}</span>
+                  <MonoStepper
+                    ariaLabel="Block repeat"
+                    min={1}
+                    max={999}
+                    unit="X"
+                    width={116}
+                    value={selectedStep.repeat}
+                    onChange={(repeat) => updateStep({ ...selectedStep, repeat })}
+                  />
+                </div>
+                <div className="row">
+                  <span className="section-hint">Delay after</span>
+                  <MonoStepper
+                    ariaLabel="Step delay after ms"
+                    min={0}
+                    max={600000}
+                    unit="MS"
+                    width={116}
+                    value={selectedStep.delay_after_ms}
+                    onChange={(delay_after_ms) => updateStep({ ...selectedStep, delay_after_ms })}
+                  />
+                </div>
+                <div className="row" style={{ justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const idx = activeMacro.steps.findIndex((s) => s.id === selectedStep.id);
+                      if (idx >= 0) decomposeStepAt(idx);
+                    }}
+                  >
+                    <Ungroup size={12} strokeWidth={1.75} />
+                    <span>{strings.unpackBlock}</span>
+                  </button>
                 </div>
               </>
             ) : selectedStep.type === "key_down" || selectedStep.type === "key_up" ? (

@@ -25,7 +25,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.4.1",
+    version: "0.4.2",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -33,11 +33,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.4.1")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.4.2")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.4.1 Complete Interactive Coverage", () => {
+describe("Cadence v0.4.2 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -319,11 +319,11 @@ describe("Cadence v0.4.1 Complete Interactive Coverage", () => {
     vi.spyOn(bridge, "getState").mockResolvedValue({
       store: baseStore,
       telemetry: { ...createDefaultTelemetry(), macro_running: true, macro_step_index: null },
-      version: "0.4.1",
+      version: "0.4.2",
     });
     vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
     const { container } = render(<App />);
-    await waitFor(() => expect(screen.getByText("v0.4.1")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("v0.4.2")).toBeInTheDocument());
 
     // Verify MousePath block renders compactly
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
@@ -359,6 +359,109 @@ describe("Cadence v0.4.1 Complete Interactive Coverage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
     fireEvent.click(screen.getByRole("button", { name: "New macro" }));
     expect(screen.getByRole("button", { name: "Macro selector" })).toHaveTextContent("Séquence 2");
+  });
+
+  it("supports .cadseq/.cadprof Explorer import-export, expandable & decomposable blocks, auto-JSON, green active badge, and multi-profile scroll list", async () => {
+    const expSeqSpy = vi.spyOn(bridge, "exportSequenceFile").mockResolvedValue("combo.cadseq");
+    const impSeqSpy = vi.spyOn(bridge, "importSequenceFile").mockResolvedValue(null);
+    const expProfSpy = vi.spyOn(bridge, "exportProfileFile").mockResolvedValue("default.cadprof");
+    const impProfSpy = vi.spyOn(bridge, "importProfileFile").mockResolvedValue(null);
+
+    const store = createDefaultStore();
+    store.profiles[0].macro_config.macros[0].steps = [
+      {
+        type: "group",
+        id: "grp-1",
+        name: "Capture",
+        repeat: 1,
+        delay_after_ms: 0,
+        enabled: true,
+        steps: [
+          {
+            type: "key_tap",
+            id: "k-1",
+            vk: 69,
+            label: "E",
+            dwell_ms: 25,
+            extended: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            repeat: 2,
+            delay_after_ms: 40,
+            enabled: true,
+          },
+          {
+            type: "mouse_path",
+            id: "mp-in",
+            points: [
+              { x: 10, y: 20, dt_ms: 0 },
+              { x: 50, y: 80, dt_ms: 25 },
+            ],
+            delay_after_ms: 30,
+            enabled: true,
+          },
+        ],
+      },
+    ];
+    window.location.hash = "";
+    vi.spyOn(bridge, "getState").mockResolvedValue({
+      store,
+      telemetry: createDefaultTelemetry(),
+      version: "0.4.2",
+    });
+    vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(screen.getByText("v0.4.2")).toBeInTheDocument());
+
+    // Macro toolbar import/export buttons
+    fireEvent.click(screen.getByRole("button", { name: "Macro" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import sequence (.cadseq)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export sequence (.cadseq)" }));
+    await waitFor(() => {
+      expect(impSeqSpy).toHaveBeenCalledTimes(1);
+      expect(expSeqSpy).toHaveBeenCalledWith("macro-1");
+    });
+
+    // Expand group block and inspect child steps
+    fireEvent.click(screen.getByRole("button", { name: "Expand block" }));
+    expect(screen.getByText("01.1")).toBeInTheDocument();
+    expect(screen.getByText("01.2")).toBeInTheDocument();
+
+    // Decompose group block into top-level steps
+    const unpackBtns = screen.getAllByRole("button", { name: "Decompose block" });
+    fireEvent.click(unpackBtns[0]);
+    expect(container.querySelectorAll(".macro-row")).toHaveLength(2);
+    expect(screen.getByText("Mouse path")).toBeInTheDocument();
+
+    // Decompose MousePath into individual MouseMove rows
+    const unpackPathBtn = screen.getAllByRole("button", { name: "Decompose block" })[0];
+    fireEvent.click(unpackPathBtn);
+    expect(container.querySelectorAll(".macro-row")).toHaveLength(3);
+    expect(screen.getAllByText("Move")).toHaveLength(2);
+
+    // Settings -> Profiles auto-displays highlighted JSON, green active badge, and file import/export
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settingsNav = screen.getByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(within(settingsNav).getByRole("button", { name: "Profiles" }));
+
+    expect(container.querySelector(".json-tok-key")).toBeInTheDocument();
+    expect(screen.getByTestId("profile-active-badge")).toBeInTheDocument();
+    expect(container.querySelector(".profile-active-dot")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Import file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export file" }));
+    await waitFor(() => {
+      expect(impProfSpy).toHaveBeenCalledTimes(1);
+      expect(expProfSpy).toHaveBeenCalledWith("default");
+    });
+
+    // Creating many profiles keeps distinct .profile-card rows inside scrollable container
+    for (let i = 0; i < 6; i += 1) {
+      fireEvent.click(screen.getByRole("button", { name: "New profile" }));
+    }
+    expect(container.querySelectorAll(".profiles-cards-scroll .profile-card")).toHaveLength(7);
   });
 
   it("portal MonoTooltip appears after hover intent and never sticks after leave or mousedown", async () => {
@@ -472,7 +575,7 @@ describe("Cadence v0.4.1 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.4.1",
+      version: "0.4.2",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();

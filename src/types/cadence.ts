@@ -128,6 +128,15 @@ export type MacroStep =
       id: string;
       ms: number;
       enabled: boolean;
+    }
+  | {
+      type: "group";
+      id: string;
+      name: string;
+      steps: MacroStep[];
+      repeat: number;
+      delay_after_ms: number;
+      enabled: boolean;
     };
 
 export type MacroRepeatMode =
@@ -146,6 +155,7 @@ export interface MacroRecordSessionOptions {
   record_delays: boolean;
   record_mouse_moves: boolean;
   append: boolean;
+  as_block: boolean;
 }
 
 export interface MacroScript {
@@ -169,6 +179,7 @@ export interface MacroProfileConfig {
   record_mouse_moves: boolean;
   record_countdown_secs: number;
   record_append: boolean;
+  record_as_block: boolean;
   play_hotkey: HotkeyBinding | null;
   record_hotkey: HotkeyBinding | null;
   trigger_mode: TriggerMode;

@@ -71,6 +71,7 @@ export function createDefaultProfile(id: string, name: string): Profile {
       record_mouse_moves: false,
       record_countdown_secs: 0,
       record_append: false,
+      record_as_block: true,
       play_hotkey: { vk: 0x77, label: "F8", ctrl: false, alt: false, shift: false, is_mouse: false },
       record_hotkey: { vk: 0x78, label: "F9", ctrl: false, alt: false, shift: false, is_mouse: false },
       trigger_mode: "toggle",
@@ -155,7 +156,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.4.1",
+        version: "0.4.2",
       };
     }
     return tauriInvoke<FullAppState>("get_state");
@@ -239,6 +240,26 @@ export const bridge = {
   async importProfile(json: string): Promise<AppConfigStore> {
     if (!isTauriEnv()) return createDefaultStore();
     return tauriInvoke<AppConfigStore>("import_profile", { json });
+  },
+
+  async exportSequenceFile(macroId: string): Promise<string | null> {
+    if (!isTauriEnv()) return null;
+    return tauriInvoke<string | null>("export_sequence_file", { macroId });
+  },
+
+  async importSequenceFile(): Promise<AppConfigStore | null> {
+    if (!isTauriEnv()) return null;
+    return tauriInvoke<AppConfigStore | null>("import_sequence_file");
+  },
+
+  async exportProfileFile(profileId: string): Promise<string | null> {
+    if (!isTauriEnv()) return null;
+    return tauriInvoke<string | null>("export_profile_file", { profileId });
+  },
+
+  async importProfileFile(): Promise<AppConfigStore | null> {
+    if (!isTauriEnv()) return null;
+    return tauriInvoke<AppConfigStore | null>("import_profile_file");
   },
 
   async minimizeMain(): Promise<void> {

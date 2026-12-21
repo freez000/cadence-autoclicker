@@ -109,7 +109,7 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.4.1");
+  const [version, setVersion] = useState("0.4.2");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
@@ -640,6 +640,19 @@ function MainWindow() {
               pickTargetRef.current = { kind: "macro_step", stepId };
               startCapture({ mode: "pick_point" });
             }}
+            onExportSequenceFile={(macroId) => bridge.exportSequenceFile(macroId)}
+            onImportSequenceFile={async () => {
+              const updated = await bridge.importSequenceFile();
+              if (!updated) return null;
+              setStore(updated);
+              storeRef.current = updated;
+              triggerSaveFlash();
+              const active = updated.profiles.find((p) => p.id === updated.active_profile_id);
+              const seq = active?.macro_config.macros.find(
+                (m) => m.id === active.macro_config.active_macro_id
+              );
+              return seq?.name ?? "sequence";
+            }}
             strings={strings}
           />
         )}
@@ -660,6 +673,16 @@ function MainWindow() {
               setStore(updated);
               storeRef.current = updated;
               triggerSaveFlash();
+            }}
+            onExportProfileFile={(id) => bridge.exportProfileFile(id)}
+            onImportProfileFile={async () => {
+              const updated = await bridge.importProfileFile();
+              if (!updated) return null;
+              setStore(updated);
+              storeRef.current = updated;
+              triggerSaveFlash();
+              const active = updated.profiles.find((p) => p.id === updated.active_profile_id);
+              return active?.name ?? "profile";
             }}
             onStartCaptureSlot={(slot) => startCapture({ mode: "hotkey", slot })}
             onTestPulse={(kind, code, vk) => {

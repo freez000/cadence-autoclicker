@@ -71,7 +71,10 @@ function formatKeyStepLabel(step: Extract<MacroStep, { type: "key_tap" }>): stri
   return parts.join("+");
 }
 
-function stepSummary(step: MacroStep): {
+function stepSummary(
+  step: MacroStep,
+  strings: I18nStrings
+): {
   title: string;
   sub: string;
   kind: "mouse" | "key" | "delay";
@@ -92,6 +95,17 @@ function stepSummary(step: MacroStep): {
         sub: `${step.x}, ${step.y}`,
         kind: "mouse",
       };
+    case "mouse_path": {
+      const first = step.points[0];
+      const last = step.points[step.points.length - 1];
+      const span =
+        first && last ? ` (${first.x},${first.y} -> ${last.x},${last.y})` : "";
+      return {
+        title: strings.mousePath,
+        sub: `${step.points.length} ${strings.pointsLabel}${span}`,
+        kind: "mouse",
+      };
+    }
     case "key_tap":
       return {
         title: formatKeyStepLabel(step),
@@ -165,12 +179,14 @@ export function MacroTab({
   const [recTargetHwnd, setRecTargetHwnd] = useState<number | null>(null);
   const recWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // Pointer-event drag-and-drop state (works identically in WebView2 and JSDOM)
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
-  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const dragIndexRef = useRef<number | null>(null);
-  const dragOverRef = useRef<number | null>(null);
+  // Live-moving pointer-event drag-and-drop state (block physically follows cursor)
+  const [dragPreviewSteps, setDragPreviewSteps] = useState<MacroStep[] | null>(null);
+  const [dragActiveId, setDragActiveId] = useState<string | null>(null);
+  const [dragOffsetY, setDragOffsetY] = useState<number>(0);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragPreviewRef = useRef<MacroStep[] | null>(null);
+  const dragActiveIdRef = useRef<string | null>(null);
+  const dragAnchorYRef = useRef<number>(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -182,6 +198,7 @@ export function MacroTab({
 
   const activeMacro =
     config.macros.find((m) => m.id === config.active_macro_id) ?? config.macros[0];
+  const displaySteps = dragPreviewSteps ?? activeMacro.steps;
   const selectedStep =
     activeMacro.steps.find((s) => s.id === selectedStepId) ?? activeMacro.steps[0] ?? null;
 
@@ -217,7 +234,7 @@ export function MacroTab({
     const idx = config.macros.length + 1;
     const newScript: MacroScript = {
       id: `macro-${Date.now()}`,
-      name: `Sequence ${idx}`,
+      name: `${strings.sequencePrefix} ${idx}`,
       steps: [],
       repeat_mode: { mode: "once" },
       speed_multiplier: 1.0,
@@ -239,7 +256,7 @@ export function MacroTab({
     const copy: MacroScript = {
       ...JSON.parse(JSON.stringify(activeMacro)),
       id: `macro-${Date.now()}`,
-      name: `${activeMacro.name} (copy)`,
+      name: `${activeMacro.name} (${strings.copySuffix})`,
     };
     onChange({
       ...config,
@@ -340,50 +357,71 @@ export function MacroTab({
     });
   }
 
-  function reorderStep(from: number, to: number) {
-    if (
-      from === to ||
-      from < 0 ||
-      to < 0 ||
-      from >= activeMacro.steps.length ||
-      to >= activeMacro.steps.length
-    ) {
-      return;
-    }
-    updateActiveMacro((m) => {
-      const next = [...m.steps];
-      const [item] = next.splice(from, 1);
-      next.splice(to, 0, item);
-      return { ...m, steps: next };
-    });
-  }
-
-  function beginPointerDrag(index: number, e: React.PointerEvent) {
+  function beginPointerDrag(stepId: string, e: React.PointerEvent) {
     e.preventDefault();
     e.stopPropagation();
     dragCleanupRef.current?.();
-    dragIndexRef.current = index;
-    dragOverRef.current = index;
-    setDragIndex(index);
-    setDragOverIndex(index);
+    const initial = [...activeMacro.steps];
+    dragPreviewRef.current = initial;
+    dragActiveIdRef.current = stepId;
+    const startRect = rowRefs.current.get(stepId)?.getBoundingClientRect();
+    const startY = Number.isFinite(e.clientY)
+      ? e.clientY
+      : startRect
+        ? startRect.top + startRect.height / 2
+        : 0;
+    dragAnchorYRef.current = startY;
+    setDragPreviewSteps(initial);
+    setDragActiveId(stepId);
+    setDragOffsetY(0);
 
     const onMove = (ev: PointerEvent) => {
-      if (dragIndexRef.current === null) return;
+      const initialList = dragPreviewRef.current;
+      const activeId = dragActiveIdRef.current;
+      if (!initialList || !activeId) return;
+      let list: MacroStep[] = initialList;
       const y = ev.clientY;
       if (!Number.isFinite(y)) return;
-      let target = dragIndexRef.current;
-      let closestDist = Number.POSITIVE_INFINITY;
-      rowRefs.current.forEach((el, idx) => {
-        const rect = el.getBoundingClientRect();
-        const mid = rect.top + rect.height / 2;
-        const dist = Math.abs(y - mid);
-        if (dist < closestDist) {
-          closestDist = dist;
-          target = idx;
-        }
-      });
-      dragOverRef.current = target;
-      setDragOverIndex(target);
+
+      let curIdx = list.findIndex((s) => s.id === activeId);
+      if (curIdx < 0) return;
+
+      // Physically move the dragged block and swap with neighbors as pointer crosses midpoints.
+      let changed = false;
+      while (y > dragAnchorYRef.current && curIdx < list.length - 1) {
+        const nextEl = rowRefs.current.get(list[curIdx + 1].id);
+        if (!nextEl) break;
+        const r = nextEl.getBoundingClientRect();
+        const mid = r.top + r.height / 2;
+        if (y <= mid) break;
+        const nextList = [...list];
+        const [item] = nextList.splice(curIdx, 1);
+        nextList.splice(curIdx + 1, 0, item);
+        list = nextList;
+        curIdx += 1;
+        dragAnchorYRef.current += r.height;
+        changed = true;
+      }
+      while (y < dragAnchorYRef.current && curIdx > 0) {
+        const prevEl = rowRefs.current.get(list[curIdx - 1].id);
+        if (!prevEl) break;
+        const r = prevEl.getBoundingClientRect();
+        const mid = r.top + r.height / 2;
+        if (y >= mid) break;
+        const nextList = [...list];
+        const [item] = nextList.splice(curIdx, 1);
+        nextList.splice(curIdx - 1, 0, item);
+        list = nextList;
+        curIdx -= 1;
+        dragAnchorYRef.current -= r.height;
+        changed = true;
+      }
+
+      if (changed) {
+        dragPreviewRef.current = list;
+        setDragPreviewSteps(list);
+      }
+      setDragOffsetY(y - dragAnchorYRef.current);
     };
 
     const cleanup = () => {
@@ -395,14 +433,14 @@ export function MacroTab({
 
     const onUp = () => {
       cleanup();
-      const from = dragIndexRef.current;
-      const to = dragOverRef.current;
-      dragIndexRef.current = null;
-      dragOverRef.current = null;
-      setDragIndex(null);
-      setDragOverIndex(null);
-      if (from !== null && to !== null && from !== to) {
-        reorderStep(from, to);
+      const finalSteps = dragPreviewRef.current;
+      dragPreviewRef.current = null;
+      dragActiveIdRef.current = null;
+      setDragPreviewSteps(null);
+      setDragActiveId(null);
+      setDragOffsetY(0);
+      if (finalSteps) {
+        updateActiveMacro((m) => ({ ...m, steps: finalSteps }));
       }
     };
 
@@ -479,6 +517,10 @@ export function MacroTab({
   const totalDurationMs = activeMacro.steps.reduce((acc, s) => {
     if (!s.enabled) return acc;
     if (s.type === "delay") return acc + s.ms;
+    if (s.type === "mouse_path") {
+      const pathMs = s.points.reduce((sum, pt) => sum + pt.dt_ms, 0);
+      return acc + pathMs + s.delay_after_ms;
+    }
     const reps = getRepeat(s);
     const interGap = reps > 1 ? (reps - 1) * 35 : 0;
     const body =
@@ -718,7 +760,12 @@ export function MacroTab({
                   label={strings.recordMoves}
                 />
 
-                <p className="macro-rec-note">{strings.recordBorderHint}</p>
+                <p className="macro-rec-note">
+                  <span className="macro-rec-dot" aria-hidden="true" />
+                  <span>{strings.recHintPrefix}</span>
+                  <span className="keycap-pill macro-rec-key">{stopKeyLabel}</span>
+                  <span>{strings.recHintSuffix}</span>
+                </p>
 
                 <button
                   type="button"
@@ -804,16 +851,17 @@ export function MacroTab({
           </div>
 
           <div className="macro-list">
-            {activeMacro.steps.length === 0 ? (
+            {displaySteps.length === 0 ? (
               <div className="empty-state">
                 <Clock size={22} strokeWidth={1.5} />
                 <div>{strings.noSteps}</div>
               </div>
             ) : (
-              activeMacro.steps.map((step, idx) => {
-                const info = stepSummary(step);
+              displaySteps.map((step, idx) => {
+                const info = stepSummary(step, strings);
                 const isSelected = selectedStep?.id === step.id;
                 const isExecuting = telemetry.macro_step_index === idx && telemetry.macro_running;
+                const isDragging = dragActiveId === step.id;
                 const rep = getRepeat(step);
                 const hasRepeat = step.type === "key_tap" || step.type === "mouse_click";
                 const afterMs = getDelayAfter(step);
@@ -821,15 +869,19 @@ export function MacroTab({
                   <div
                     key={step.id}
                     ref={(el) => {
-                      if (el) rowRefs.current.set(idx, el);
-                      else rowRefs.current.delete(idx);
+                      if (el) rowRefs.current.set(step.id, el);
+                      else rowRefs.current.delete(step.id);
                     }}
                     className="macro-row"
                     data-selected={isSelected}
                     data-executing={isExecuting}
                     data-muted={!step.enabled}
-                    data-dragging={dragIndex === idx}
-                    data-drag-over={dragOverIndex === idx && dragIndex !== null && dragIndex !== idx}
+                    data-dragging={isDragging}
+                    style={
+                      isDragging
+                        ? { transform: `translateY(${dragOffsetY}px)` }
+                        : undefined
+                    }
                     onClick={() => setSelectedStepId(step.id)}
                   >
                     <span
@@ -853,7 +905,7 @@ export function MacroTab({
                       data-drag-handle="true"
                       aria-label={`Drag step ${idx + 1}`}
                       style={{ fontSize: 10, opacity: 0.65, justifyContent: "center" }}
-                      onPointerDown={(e) => beginPointerDrag(idx, e)}
+                      onPointerDown={(e) => beginPointerDrag(step.id, e)}
                       onClick={(e) => e.stopPropagation()}
                     >
                       <GripVertical size={11} strokeWidth={1.75} />
@@ -1258,6 +1310,43 @@ export function MacroTab({
                   />
                 </div>
               </>
+            ) : selectedStep.type === "mouse_path" ? (
+              <>
+                <div className="row">
+                  <span className="section-hint">{strings.pathPoints}</span>
+                  <span className="telemetry-sub">
+                    {selectedStep.points.length} {strings.pointsLabel}
+                  </span>
+                </div>
+                {selectedStep.points.length > 0 && (
+                  <div className="row">
+                    <span className="section-hint">Coords</span>
+                    <span className="telemetry-sub" style={{ fontSize: 10.5 }}>
+                      {selectedStep.points[0].x},{selectedStep.points[0].y} -&gt;{" "}
+                      {selectedStep.points[selectedStep.points.length - 1].x},
+                      {selectedStep.points[selectedStep.points.length - 1].y}
+                    </span>
+                  </div>
+                )}
+                <div className="row">
+                  <span className="section-hint">{strings.pathDuration}</span>
+                  <span className="telemetry-sub">
+                    {selectedStep.points.reduce((s, p) => s + p.dt_ms, 0)} ms
+                  </span>
+                </div>
+                <div className="row">
+                  <span className="section-hint">Delay after</span>
+                  <MonoStepper
+                    ariaLabel="Step delay after ms"
+                    min={0}
+                    max={600000}
+                    unit="MS"
+                    width={116}
+                    value={selectedStep.delay_after_ms}
+                    onChange={(delay_after_ms) => updateStep({ ...selectedStep, delay_after_ms })}
+                  />
+                </div>
+              </>
             ) : selectedStep.type === "key_down" || selectedStep.type === "key_up" ? (
               <div className="row">
                 <span className="section-hint">Key</span>
@@ -1270,7 +1359,7 @@ export function MacroTab({
                 </button>
               </div>
             ) : (
-              <div className="section-hint">{stepSummary(selectedStep).sub}</div>
+              <div className="section-hint">{stepSummary(selectedStep, strings).sub}</div>
             )}
           </div>
 

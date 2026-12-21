@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
@@ -25,7 +25,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.4.0",
+    version: "0.4.1",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -33,11 +33,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.4.0")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.4.1")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.4.0 Complete Interactive Coverage", () => {
+describe("Cadence v0.4.1 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -284,15 +284,81 @@ describe("Cadence v0.4.0 Complete Interactive Coverage", () => {
     });
 
     const handle0 = screen.getByLabelText("Drag step 1");
-    fireEvent.pointerDown(handle0, { clientY: 116 });
     act(() => {
-      window.dispatchEvent(new MouseEvent("pointermove", { clientY: 150, bubbles: true }));
+      handle0.dispatchEvent(new MouseEvent("pointerdown", { clientY: 116, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("pointermove", { clientY: 155, bubbles: true }));
       window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
     });
 
     const reordered = document.querySelectorAll(".macro-row");
     expect(reordered[0]).toHaveTextContent("B");
     expect(reordered[1]).toHaveTextContent("A");
+  });
+
+  it("renders VS Code syntax-highlighted JSON editor, localized names, MousePath, and live step highlight", async () => {
+    let stepListener: ((idx: number | null) => void) | null = null;
+    vi.spyOn(bridge, "onMacroStep").mockImplementation(async (cb) => {
+      stepListener = cb;
+      return () => {};
+    });
+
+    const baseStore = createDefaultStore();
+    baseStore.profiles[0].macro_config.macros[0].steps = [
+      {
+        type: "mouse_path",
+        id: "mp-1",
+        points: [
+          { x: 10, y: 20, dt_ms: 0 },
+          { x: 50, y: 80, dt_ms: 35 },
+        ],
+        delay_after_ms: 60,
+        enabled: true,
+      },
+    ];
+    window.location.hash = "";
+    vi.spyOn(bridge, "getState").mockResolvedValue({
+      store: baseStore,
+      telemetry: { ...createDefaultTelemetry(), macro_running: true, macro_step_index: null },
+      version: "0.4.1",
+    });
+    vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
+    const { container } = render(<App />);
+    await waitFor(() => expect(screen.getByText("v0.4.1")).toBeInTheDocument());
+
+    // Verify MousePath block renders compactly
+    fireEvent.click(screen.getByRole("button", { name: "Macro" }));
+    expect(screen.getByText("Mouse path")).toBeInTheDocument();
+    expect(screen.getAllByText(/2 pts/).length).toBeGreaterThanOrEqual(1);
+
+    // Unthrottled macro-step event highlights row green immediately
+    act(() => {
+      stepListener?.(0);
+    });
+    expect(document.querySelector(".macro-row")).toHaveAttribute("data-executing", "true");
+
+    // VS Code syntax-highlighted JSON editor (non-resizable)
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const settingsNav = screen.getByRole("navigation", { name: "Settings sections" });
+    fireEvent.click(within(settingsNav).getByRole("button", { name: "Profiles" }));
+    const editor = screen.getByLabelText("Profile JSON editor");
+    fireEvent.change(editor, {
+      target: { value: '{"name":"Demo","cps":12,"enabled":true}' },
+    });
+    expect(container.querySelector(".json-tok-key")).toBeInTheDocument();
+    expect(container.querySelector(".json-tok-string")).toBeInTheDocument();
+    expect(container.querySelector(".json-tok-number")).toBeInTheDocument();
+    expect(container.querySelector(".json-tok-bool")).toBeInTheDocument();
+
+    // Switch to French and verify localized Profile & Sequence creation names
+    fireEvent.click(within(settingsNav).getByRole("button", { name: "System" }));
+    fireEvent.click(screen.getByRole("button", { name: "FR" }));
+    fireEvent.click(within(settingsNav).getByRole("button", { name: "Profils" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nouveau profil" }));
+    expect(screen.getAllByText("Profil 2").length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Macro" }));
+    fireEvent.click(screen.getByRole("button", { name: "New macro" }));
+    expect(screen.getByRole("button", { name: "Macro selector" })).toHaveTextContent("Séquence 2");
   });
 
   it("portal MonoTooltip appears after hover intent and never sticks after leave or mousedown", async () => {
@@ -406,7 +472,7 @@ describe("Cadence v0.4.0 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.4.0",
+      version: "0.4.1",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();

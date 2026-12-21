@@ -109,7 +109,7 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.4.0");
+  const [version, setVersion] = useState("0.4.1");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
@@ -338,6 +338,11 @@ function MainWindow() {
             setConflictLabel(null);
           }
         }),
+        bridge.onMacroStep((macro_step_index) => {
+          if (!cancelled) {
+            setTelemetry((prev) => ({ ...prev, macro_step_index }));
+          }
+        }),
       ]);
 
       if (cancelled) {
@@ -397,14 +402,14 @@ function MainWindow() {
 
   const createProfile = useCallback(() => {
     const id = `profile-${Date.now()}`;
-    const name = `Profile ${store.profiles.length + 1}`;
+    const name = `${strings.profilePrefix} ${store.profiles.length + 1}`;
     const next = createDefaultProfile(id, name);
     persistStore({
       ...store,
       active_profile_id: id,
       profiles: [...store.profiles, next],
     });
-  }, [persistStore, store]);
+  }, [persistStore, store, strings.profilePrefix]);
 
   const renameProfile = useCallback(
     (id: string, name: string) => {
@@ -424,7 +429,7 @@ function MainWindow() {
       const copy = {
         ...JSON.parse(JSON.stringify(src)),
         id: copyId,
-        name: `${src.name} (copy)`,
+        name: `${src.name} (${strings.copySuffix})`,
       };
       persistStore({
         ...store,
@@ -432,7 +437,7 @@ function MainWindow() {
         profiles: [...store.profiles, copy],
       });
     },
-    [persistStore, store]
+    [persistStore, store, strings.copySuffix]
   );
 
   const deleteProfile = useCallback(

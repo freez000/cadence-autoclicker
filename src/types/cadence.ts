@@ -58,6 +58,12 @@ export interface KeyboardConfig {
   hotkey: HotkeyBinding | null;
 }
 
+export interface MousePathPoint {
+  x: number;
+  y: number;
+  dt_ms: number;
+}
+
 export type MacroStep =
   | {
       type: "mouse_click";
@@ -75,6 +81,13 @@ export type MacroStep =
       id: string;
       x: number;
       y: number;
+      delay_after_ms: number;
+      enabled: boolean;
+    }
+  | {
+      type: "mouse_path";
+      id: string;
+      points: MousePathPoint[];
       delay_after_ms: number;
       enabled: boolean;
     }

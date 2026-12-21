@@ -155,7 +155,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.4.0",
+        version: "0.4.1",
       };
     }
     return tauriInvoke<FullAppState>("get_state");
@@ -312,5 +312,11 @@ export const bridge = {
     if (!isTauriEnv()) return () => {};
     const { listen } = await import("@tauri-apps/api/event");
     return listen("cadence:capture-cancelled", () => cb());
+  },
+
+  async onMacroStep(cb: (idx: number | null) => void): Promise<() => void> {
+    if (!isTauriEnv()) return () => {};
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<number | null>("cadence:macro-step", (e) => cb(e.payload));
   },
 };

@@ -26,6 +26,7 @@ import type {
   MouseButtonKind,
   WindowEntry,
 } from "../types/cadence";
+import { JsonCodeEditor } from "./ui/JsonCodeEditor";
 import { MonoSelect } from "./ui/MonoSelect";
 import { MonoSlider } from "./ui/MonoSlider";
 import { ToggleSwitch } from "./ui/ToggleSwitch";
@@ -142,88 +143,100 @@ export function SettingsTab({
         })}
       </nav>
 
-      <section className="settings-sheet">
-        <div className="settings-sheet-inner">
+      <section
+        className={`settings-sheet ${section === "profiles" ? "settings-sheet--fill" : ""}`}
+      >
+        <div
+          className={`settings-sheet-inner ${
+            section === "profiles" ? "settings-sheet-inner--fill" : ""
+          }`}
+        >
           {section === "profiles" && (
             <>
-              <div className="row">
+              <div className="row" style={{ flexShrink: 0 }}>
                 <h2 className="section-title">{strings.profiles}</h2>
                 <button type="button" className="btn btn-sm" onClick={onCreateProfile}>
                   <Plus size={12} strokeWidth={1.75} />
                   <span>{strings.newProfile}</span>
                 </button>
               </div>
-              {store.profiles.map((p) => (
-                <div
-                  key={p.id}
-                  className="row"
-                  style={{
-                    padding: "8px 10px",
-                    border: "1px solid",
-                    borderColor:
-                      p.id === store.active_profile_id ? "var(--mono-7)" : "var(--border-subtle)",
-                    borderRadius: "var(--radius-ctrl)",
-                    background: "var(--bg-surface)",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 500, color: "var(--ink-peak)" }}>{p.name}</div>
-                    <div className="telemetry-sub">
-                      {p.mouse.cps} CPS / {p.keyboard.target_label} / {p.macro_config.macros.length} macros
+              <div className="profiles-cards-scroll">
+                {store.profiles.map((p) => (
+                  <div
+                    key={p.id}
+                    className="row"
+                    style={{
+                      padding: "8px 10px",
+                      border: "1px solid",
+                      borderColor:
+                        p.id === store.active_profile_id ? "var(--mono-7)" : "var(--border-subtle)",
+                      borderRadius: "var(--radius-ctrl)",
+                      background: "var(--bg-surface)",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 500, color: "var(--ink-peak)" }}>{p.name}</div>
+                      <div className="telemetry-sub">
+                        {p.mouse.cps} CPS / {p.keyboard.target_label} / {p.macro_config.macros.length} macros
+                      </div>
                     </div>
-                  </div>
-                  <div className="row-inline">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => onUpdateStore({ ...store, active_profile_id: p.id })}
-                    >
-                      {p.id === store.active_profile_id ? strings.active : "Load"}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={() => onDuplicateProfile(p.id)}
-                      aria-label={strings.duplicate}
-                    >
-                      <Layers size={13} strokeWidth={1.75} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label={strings.exportJson}
-                      onClick={async () => {
-                        setJsonBuffer(await onExportProfile(p.id));
-                        setImportError(null);
-                      }}
-                    >
-                      <Download size={13} strokeWidth={1.75} />
-                    </button>
-                    {store.profiles.length > 1 && (
+                    <div className="row-inline">
                       <button
                         type="button"
-                        className="icon-btn icon-btn--danger"
-                        aria-label={strings.delete}
-                        onClick={() => onDeleteProfile(p.id)}
+                        className="btn btn-sm"
+                        onClick={() => onUpdateStore({ ...store, active_profile_id: p.id })}
                       >
-                        <Trash2 size={13} strokeWidth={1.75} />
+                        {p.id === store.active_profile_id ? strings.active : "Load"}
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => onDuplicateProfile(p.id)}
+                        aria-label={strings.duplicate}
+                      >
+                        <Layers size={13} strokeWidth={1.75} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={strings.exportJson}
+                        onClick={async () => {
+                          setJsonBuffer(await onExportProfile(p.id));
+                          setImportError(null);
+                        }}
+                      >
+                        <Download size={13} strokeWidth={1.75} />
+                      </button>
+                      {store.profiles.length > 1 && (
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn--danger"
+                          aria-label={strings.delete}
+                          onClick={() => onDeleteProfile(p.id)}
+                        >
+                          <Trash2 size={13} strokeWidth={1.75} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-              <div className="section-block">
-                <span className="section-title">
+                ))}
+              </div>
+              <div className="section-block json-panel-fill">
+                <span className="section-title" style={{ flexShrink: 0 }}>
                   {strings.importJson} / {strings.exportJson}
                 </span>
-                <textarea
-                  className="textarea"
+                <JsonCodeEditor
+                  ariaLabel="Profile JSON editor"
                   placeholder={strings.importPlaceholder}
                   value={jsonBuffer}
-                  onChange={(e) => setJsonBuffer(e.target.value)}
+                  onChange={setJsonBuffer}
                 />
-                {importError && <p className="section-hint">{importError}</p>}
-                <div className="row-inline">
+                {importError && (
+                  <p className="section-hint" style={{ color: "var(--accent-red)", flexShrink: 0 }}>
+                    {importError}
+                  </p>
+                )}
+                <div className="row-inline" style={{ flexShrink: 0 }}>
                   <button
                     type="button"
                     className="btn btn-sm"

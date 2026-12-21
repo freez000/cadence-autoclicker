@@ -640,13 +640,14 @@
 }
 
 .macro-row[data-dragging="true"] {
-  opacity: 0.55;
-  background: rgba(59, 130, 246, 0.12);
-  border-left-color: var(--accent-blue);
-}
-
-.macro-row[data-drag-over="true"] {
-  border-top: 2px solid var(--accent-blue);
+  position: relative;
+  z-index: 15;
+  background: #1f1f1f;
+  border: 1px solid #525252;
+  border-left: 2px solid var(--ink-peak);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.72);
+  opacity: 0.96;
+  transition: none;
 }
 
 .macro-drag-handle {
@@ -673,8 +674,11 @@
 }
 
 .macro-row[data-executing="true"] {
-  background: rgba(34, 197, 94, 0.14);
-  border-left-color: var(--accent-green);
+  background: rgba(34, 197, 94, 0.22);
+  border-left: 3px solid var(--accent-green);
+  box-shadow: inset 0 0 12px rgba(34, 197, 94, 0.14);
+  color: #ffffff;
+  transition: background-color 60ms ease, border-color 60ms ease;
 }
 
 .macro-rep-pill {
@@ -825,13 +829,37 @@
 
 .macro-rec-note {
   margin: 0;
-  padding: 6px 8px;
-  border-left: 2px solid var(--accent-blue);
+  padding: 6px 9px;
+  border: 1px solid var(--accent-blue-border);
   background: var(--accent-blue-soft);
-  color: #cfe0ff;
-  font-size: 10.5px;
-  line-height: 1.35;
-  border-radius: 0 3px 3px 0;
+  color: #dbeafe;
+  font-size: 11px;
+  line-height: 1.2;
+  border-radius: var(--radius-ctrl);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.macro-rec-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+  box-shadow: 0 0 6px var(--accent-blue-glow);
+  flex-shrink: 0;
+}
+
+.macro-rec-key {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 9.5px;
+  border-color: var(--accent-blue-border);
+  background: #0c1424;
+  color: #ffffff;
+  cursor: default;
 }
 
 .btn-danger-ghost:hover {
@@ -918,11 +946,122 @@
   overflow-y: auto;
 }
 
+.settings-sheet--fill {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 24px 14px 24px;
+  overflow: hidden;
+}
+
 .settings-sheet-inner {
   max-width: 560px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.settings-sheet-inner--fill {
+  max-width: none;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  gap: 12px;
+}
+
+.profiles-cards-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 196px;
+  overflow-y: auto;
+  flex-shrink: 0;
+  padding-right: 2px;
+}
+
+.json-panel-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 0;
+}
+
+/* VS Code Dark+ inspired JSON syntax-highlighted editor (non-resizable) */
+.json-editor {
+  position: relative;
+  flex: 1;
+  min-height: 160px;
+  width: 100%;
+  background: #0a0a0a;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-ctrl);
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.json-editor:hover,
+.json-editor:focus-within {
+  border-color: var(--border-strong);
+}
+
+.json-editor-highlight,
+.json-editor-input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 10px 12px;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  overflow: auto;
+  border: 0;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.json-editor-highlight {
+  pointer-events: none;
+  color: #d4d4d4;
+  background: transparent;
+}
+
+.json-editor-input {
+  background: transparent;
+  color: transparent;
+  caret-color: #ffffff;
+  resize: none;
+}
+
+.json-editor-input::placeholder {
+  color: var(--text-muted);
+}
+
+.json-editor-input::selection {
+  background: rgba(59, 130, 246, 0.35);
+  color: transparent;
+}
+
+.json-tok-key {
+  color: #9cdcfe;
+}
+.json-tok-string {
+  color: #ce9178;
+}
+.json-tok-number {
+  color: #b5cea8;
+}
+.json-tok-bool {
+  color: #569cd6;
+}
+.json-tok-punct {
+  color: #808080;
 }
 
 /* Sections & Alignment Primitives */

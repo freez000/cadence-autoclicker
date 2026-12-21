@@ -85,6 +85,7 @@ pub struct ModuleRunningFlags {
     pub keyboard: bool,
     pub macro_run: bool,
     pub macro_rec: bool,
+    pub macro_countdown: bool,
 }
 
 pub struct TriggerStateMachine {
@@ -176,20 +177,35 @@ impl TriggerStateMachine {
                     CaptureRequest::None => {}
                 }
 
-                // 2. Exclusive stop-key lock while recording a macro:
-                // ONLY the selected macro_record_hotkey can end recording (no other hotkey/panic triggers).
-                if running.macro_rec {
-                    if let Some(ref rec) = bindings.macro_record_hotkey {
+                // 2. Exclusive stop-key lock while recording or counting down:
+                // Stop hotkey (or fallback F9 if cleared) stops capture/countdown.
+                // Panic hotkey also exits if record_hotkey was cleared.
+                if running.macro_rec || running.macro_countdown {
+                    let matches_rec = if let Some(ref rec) = bindings.macro_record_hotkey {
                         let no_mods = !rec.ctrl && !rec.alt && !rec.shift;
-                        let matched = if no_mods {
+                        if no_mods {
                             !rec.is_mouse && rec.vk == *vk
                         } else {
                             rec.matches_event(*vk, *ctrl, *alt, *shift, false)
-                        };
-                        if matched {
-                            self.pressed_keys.insert(*vk);
-                            return TriggerAction::StopRecording;
                         }
+                    } else {
+                        let fallback_f9 = *vk == 0x78;
+                        let matches_panic = bindings.panic_hotkey.as_ref().is_some_and(|p| {
+                            let no_mods = !p.ctrl && !p.alt && !p.shift;
+                            if no_mods {
+                                !p.is_mouse && p.vk == *vk
+                            } else {
+                                p.matches_event(*vk, *ctrl, *alt, *shift, false)
+                            }
+                        });
+                        fallback_f9 || matches_panic
+                    };
+                    if matches_rec {
+                        // Deduplicate OS auto-repeat so holding F9 when starting doesn't stop immediately.
+                        if !self.pressed_keys.insert(*vk) {
+                            return TriggerAction::None;
+                        }
+                        return TriggerAction::StopRecording;
                     }
                     return TriggerAction::None;
                 }
@@ -318,9 +334,9 @@ impl TriggerStateMachine {
                     return TriggerAction::None;
                 }
 
-                // Exclusive stop-key lock while recording a macro:
+                // Exclusive stop-key lock while recording or counting down:
                 // Only match macro_record_hotkey if it is a mouse binding.
-                if running.macro_rec {
+                if running.macro_rec || running.macro_countdown {
                     if let Some(ref rec) = bindings.macro_record_hotkey {
                         if rec.is_mouse && rec.vk == *button_vk {
                             return TriggerAction::StopRecording;
@@ -540,6 +556,7 @@ mod tests {
             keyboard: true,
             macro_run: true,
             macro_rec: false,
+            macro_countdown: false,
         };
         assert_eq!(
             sm.process_event(&kd(0x7B), &bindings, &running, true),
@@ -782,6 +799,68 @@ mod tests {
 
         assert_eq!(
             sm.process_event(&kd(0x78), &bindings, &rec, false),
+            TriggerAction::StopRecording
+        );
+    }
+
+    #[test]
+    fn f9_during_countdown_stops_instead_of_restarting() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let countdown_on = ModuleRunningFlags {
+            macro_countdown: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            sm.process_event(&kd(0x78), &bindings, &countdown_on, true),
+            TriggerAction::StopRecording
+        );
+    }
+
+    #[test]
+    fn fallback_f9_and_panic_stop_work_when_record_hotkey_is_none() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings {
+            macro_record_hotkey: None,
+            ..Default::default()
+        };
+        let rec_on = ModuleRunningFlags {
+            macro_rec: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            sm.process_event(&kd(0x78), &bindings, &rec_on, false),
+            TriggerAction::StopRecording
+        );
+        sm.process_event(&ku(0x78), &bindings, &rec_on, false);
+        assert_eq!(
+            sm.process_event(&kd(0x7B), &bindings, &rec_on, false),
+            TriggerAction::StopRecording
+        );
+    }
+
+    #[test]
+    fn held_f9_auto_repeat_does_not_immediately_stop() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let idle = ModuleRunningFlags::default();
+        let rec_on = ModuleRunningFlags {
+            macro_rec: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            sm.process_event(&kd(0x78), &bindings, &idle, false),
+            TriggerAction::StartRecording
+        );
+        // OS auto-repeat while F9 is still physically held down must NOT stop recording.
+        assert_eq!(
+            sm.process_event(&kd(0x78), &bindings, &rec_on, false),
+            TriggerAction::None
+        );
+        // After releasing and pressing F9 again, it stops cleanly.
+        sm.process_event(&ku(0x78), &bindings, &rec_on, false);
+        assert_eq!(
+            sm.process_event(&kd(0x78), &bindings, &rec_on, false),
             TriggerAction::StopRecording
         );
     }

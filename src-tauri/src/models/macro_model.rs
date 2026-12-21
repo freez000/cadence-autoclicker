@@ -397,6 +397,8 @@ pub struct MacroProfileConfig {
     pub record_append: bool,
     #[serde(default = "default_true")]
     pub record_as_block: bool,
+    #[serde(default)]
+    pub record_mode: MacroRecordMode,
     pub play_hotkey: Option<HotkeyBinding>,
     pub record_hotkey: Option<HotkeyBinding>,
     pub trigger_mode: TriggerMode,
@@ -413,6 +415,7 @@ impl Default for MacroProfileConfig {
             record_countdown_secs: 0,
             record_append: false,
             record_as_block: true,
+            record_mode: MacroRecordMode::Live,
             play_hotkey: Some(HotkeyBinding::key(0x77, "F8")), // VK_F8
             record_hotkey: Some(HotkeyBinding::key(0x78, "F9")), // VK_F9
             trigger_mode: TriggerMode::Toggle,

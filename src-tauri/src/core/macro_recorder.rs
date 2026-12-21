@@ -12,6 +12,7 @@ pub struct MacroRecorder {
     next_id: u64,
     steps: Vec<MacroStep>,
     pending_key_down_idx: Option<(usize, u16, u64)>,
+    held_keys: Vec<(u16, bool)>,
 }
 
 impl Default for MacroRecorder {
@@ -25,6 +26,7 @@ impl Default for MacroRecorder {
             next_id: 1,
             steps: Vec::new(),
             pending_key_down_idx: None,
+            held_keys: Vec::new(),
         }
     }
 }
@@ -37,12 +39,26 @@ impl MacroRecorder {
         self.last_event_ms = None;
         self.last_move_ms = None;
         self.pending_key_down_idx = None;
+        self.held_keys.clear();
         self.steps.clear();
     }
 
     pub fn stop(&mut self) -> Vec<MacroStep> {
         self.recording = false;
         self.pending_key_down_idx = None;
+        // Auto-close any still-held keys in reverse order so replay never leaves a key stuck down.
+        let unclosed: Vec<(u16, bool)> = std::mem::take(&mut self.held_keys);
+        for (vk, extended) in unclosed.into_iter().rev() {
+            let id = self.alloc_id();
+            self.steps.push(MacroStep::KeyUp {
+                id,
+                vk,
+                label: vk_to_label(vk).to_string(),
+                extended,
+                delay_after_ms: 0,
+                enabled: true,
+            });
+        }
         std::mem::take(&mut self.steps)
     }
 
@@ -94,6 +110,9 @@ impl MacroRecorder {
                     delay_after_ms: 0,
                     enabled: true,
                 });
+                if !self.held_keys.iter().any(|(hvk, _)| *hvk == *vk) {
+                    self.held_keys.push((*vk, *extended));
+                }
                 self.pending_key_down_idx = Some((idx, *vk, now_ms));
                 self.last_event_ms = Some(now_ms);
             }
@@ -101,6 +120,7 @@ impl MacroRecorder {
                 if ignore_vk == Some(*vk) {
                     return;
                 }
+                self.held_keys.retain(|(hvk, _)| *hvk != *vk);
                 // Merge consecutive KeyDown + KeyUp of the same key into a clean KeyTap.
                 if let Some((idx, down_vk, down_ms)) = self.pending_key_down_idx {
                     if down_vk == *vk && idx == self.steps.len().saturating_sub(1) {
@@ -577,5 +597,37 @@ mod tests {
             other => panic!("expected MousePath, got {:?}", other),
         }
         assert!(matches!(out[1], MacroStep::MouseClick { .. }));
+    }
+
+    #[test]
+    fn stop_auto_closes_unreleased_held_keys() {
+        let mut rec = MacroRecorder::default();
+        rec.start(false, false);
+        rec.record(
+            &RawInputEvent::KeyDown {
+                vk: 0x11,
+                extended: false,
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            100,
+            None,
+        );
+        rec.record(
+            &RawInputEvent::KeyDown {
+                vk: 0x57,
+                extended: false,
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+            120,
+            None,
+        );
+        let steps = rec.stop();
+        assert_eq!(steps.len(), 4);
+        assert!(matches!(steps[2], MacroStep::KeyUp { vk: 0x57, .. }));
+        assert!(matches!(steps[3], MacroStep::KeyUp { vk: 0x11, .. }));
     }
 }

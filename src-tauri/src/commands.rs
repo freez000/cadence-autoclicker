@@ -112,19 +112,31 @@ pub fn cancel_capture(rt: State<'_, Arc<CadenceRuntime>>) {
     rt.cancel_capture();
 }
 
-#[tauri::command]
-pub fn start_macro_recording(rt: State<'_, Arc<CadenceRuntime>>) {
-    let rt_arc = Arc::clone(rt.inner());
-    rt_arc.start_macro_recording();
+fn unique_epoch_id(prefix: &str, existing: impl Fn(&str) -> bool) -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut candidate = format!("{}-{}", prefix, ms);
+    let mut n: u32 = 1;
+    while existing(&candidate) {
+        candidate = format!("{}-{}-{}", prefix, ms, n);
+        n += 1;
+    }
+    candidate
 }
 
 #[tauri::command]
-pub fn start_macro_recording_session(
+pub async fn start_macro_recording_session(
     options: MacroRecordSessionOptions,
     rt: State<'_, Arc<CadenceRuntime>>,
-) {
+) -> Result<(), String> {
     let rt_arc = Arc::clone(rt.inner());
-    rt_arc.start_macro_recording_session(options);
+    tauri::async_runtime::spawn_blocking(move || {
+        rt_arc.start_macro_recording_session(options);
+    })
+    .await
+    .map_err(|e| format!("start_macro_recording_session failed: {}", e))
 }
 
 #[tauri::command]
@@ -248,7 +260,9 @@ pub async fn import_profile(
     tauri::async_runtime::spawn_blocking(move || {
         let updated = {
             let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
-            let new_id = format!("profile-{}", rt_arc.now_ms());
+            let new_id = unique_epoch_id("profile", |id| {
+                store.profiles.iter().any(|p| p.id == id)
+            });
             ProfileStorage::import_profile_json(&mut store, &json, new_id)?;
             store.clone()
         };
@@ -340,10 +354,13 @@ pub async fn import_sequence_file(
                 return Ok(None);
             };
             let raw = ProfileStorage::read_bounded_utf8(&path)?;
-            let new_id = format!("macro-{}", rt_arc.now_ms());
-            let script = ProfileStorage::deserialize_sequence_file(&raw, new_id.clone())?;
             let updated = {
                 let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+                let new_id = {
+                    let mc = &store.active_profile().macro_config;
+                    unique_epoch_id("macro", |id| mc.macros.iter().any(|m| m.id == id))
+                };
+                let script = ProfileStorage::deserialize_sequence_file(&raw, new_id.clone())?;
                 let mc = &mut store.active_profile_mut().macro_config;
                 if mc.macros.len() >= 200 {
                     return Err("maximum sequence limit reached".to_string());
@@ -447,7 +464,9 @@ pub async fn import_profile_file(
             let raw = ProfileStorage::read_bounded_utf8(&path)?;
             let updated = {
                 let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
-                let new_id = format!("profile-{}", rt_arc.now_ms());
+                let new_id = unique_epoch_id("profile", |id| {
+                    store.profiles.iter().any(|p| p.id == id)
+                });
                 ProfileStorage::import_profile_json(&mut store, &raw, new_id)?;
                 store.clone()
             };

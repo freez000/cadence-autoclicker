@@ -269,47 +269,50 @@ fn execute_macro_step_inner(
         }
         MacroStep::MouseMove { x, y, .. } => {
             if is_bg {
-                // Do not move the physical cursor in BackgroundWindow replay mode.
-                return TickOutcome::Executed;
-            }
-            let fg = inspector.foreground_window();
-            let fw = inspector.window_at_point(*x, *y);
-            if let Err(reason) =
-                SafetyPolicy::check_mouse_action(fg.as_ref(), None, fw.as_ref(), target, own)
-            {
-                return TickOutcome::GuardBlocked(reason);
-            }
-            match injector.send_mouse_move(*x, *y) {
-                Ok(()) => TickOutcome::Executed,
-                Err(e) => map_input_err(e),
-            }
-        }
-        MacroStep::MousePath { points, .. } => {
-            if is_bg {
-                return TickOutcome::Executed;
-            }
-            for pt in points {
-                if should_stop() {
-                    return TickOutcome::Executed;
-                }
-                if pt.dt_ms > 0 {
-                    sleep_ms(scale(pt.dt_ms));
-                    if should_stop() {
-                        return TickOutcome::Executed;
-                    }
-                }
+                // Do not move physical cursor in BackgroundWindow mode, but still run delay_after().
+                TickOutcome::Executed
+            } else {
                 let fg = inspector.foreground_window();
-                let fw = inspector.window_at_point(pt.x, pt.y);
+                let fw = inspector.window_at_point(*x, *y);
                 if let Err(reason) =
                     SafetyPolicy::check_mouse_action(fg.as_ref(), None, fw.as_ref(), target, own)
                 {
                     return TickOutcome::GuardBlocked(reason);
                 }
-                if let Err(e) = injector.send_mouse_move(pt.x, pt.y) {
-                    return map_input_err(e);
+                match injector.send_mouse_move(*x, *y) {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
                 }
             }
-            TickOutcome::Executed
+        }
+        MacroStep::MousePath { points, .. } => {
+            if is_bg {
+                // Do not move physical cursor in BackgroundWindow mode, but still run delay_after().
+                TickOutcome::Executed
+            } else {
+                for pt in points {
+                    if should_stop() {
+                        return TickOutcome::Executed;
+                    }
+                    if pt.dt_ms > 0 {
+                        sleep_ms(scale(pt.dt_ms));
+                        if should_stop() {
+                            return TickOutcome::Executed;
+                        }
+                    }
+                    let fg = inspector.foreground_window();
+                    let fw = inspector.window_at_point(pt.x, pt.y);
+                    if let Err(reason) =
+                        SafetyPolicy::check_mouse_action(fg.as_ref(), None, fw.as_ref(), target, own)
+                    {
+                        return TickOutcome::GuardBlocked(reason);
+                    }
+                    if let Err(e) = injector.send_mouse_move(pt.x, pt.y) {
+                        return map_input_err(e);
+                    }
+                }
+                TickOutcome::Executed
+            }
         }
         MacroStep::MouseClick {
             button,
@@ -330,6 +333,11 @@ fn execute_macro_step_inner(
                 let dest = bg_hwnd
                     .and_then(|h| inspector.window_info(h))
                     .or_else(|| inspector.window_at_point(px, py));
+                if let Some(ref d) = dest {
+                    if d.is_minimized {
+                        return TickOutcome::GuardBlocked(GuardStatus::TargetWindowMinimized);
+                    }
+                }
                 if let Err(reason) = SafetyPolicy::check_background_mouse_action(
                     dest.as_ref(),
                     &TargetWindowConfig::default(),
@@ -340,6 +348,9 @@ fn execute_macro_step_inner(
                 let reps = (*repeat).clamp(1, 999);
                 let mut last = Ok(());
                 for r in 0..reps {
+                    if should_stop() {
+                        break;
+                    }
                     last = injector.post_background_mouse_click(
                         bg_hwnd,
                         px,
@@ -350,7 +361,7 @@ fn execute_macro_step_inner(
                     if last.is_err() {
                         break;
                     }
-                    if r + 1 < reps {
+                    if r + 1 < reps && !should_stop() {
                         sleep_ms(scale(35));
                     }
                 }
@@ -386,11 +397,14 @@ fn execute_macro_step_inner(
                 let reps = (*repeat).clamp(1, 999);
                 let mut last = Ok(());
                 for r in 0..reps {
+                    if should_stop() {
+                        break;
+                    }
                     last = send_click(injector, *button, *click_kind, sleep_ms);
                     if last.is_err() {
                         break;
                     }
-                    if r + 1 < reps {
+                    if r + 1 < reps && !should_stop() {
                         sleep_ms(scale(35));
                     }
                 }
@@ -450,6 +464,9 @@ fn execute_macro_step_inner(
                 }
                 let mut res = Ok(());
                 for r in 0..reps {
+                    if should_stop() {
+                        break;
+                    }
                     if let Err(e) = injector.post_background_key_down(hwnd, *vk, *extended) {
                         res = Err(e);
                         break;
@@ -459,7 +476,7 @@ fn execute_macro_step_inner(
                         res = Err(e);
                         break;
                     }
-                    if r + 1 < reps {
+                    if r + 1 < reps && !should_stop() {
                         sleep_ms(scale(35));
                     }
                 }
@@ -504,6 +521,9 @@ fn execute_macro_step_inner(
 
                 let mut res = Ok(());
                 for r in 0..reps {
+                    if should_stop() {
+                        break;
+                    }
                     if let Err(e) = injector.send_key_down(*vk, *extended) {
                         res = Err(e);
                         break;
@@ -513,7 +533,7 @@ fn execute_macro_step_inner(
                         res = Err(e);
                         break;
                     }
-                    if r + 1 < reps {
+                    if r + 1 < reps && !should_stop() {
                         sleep_ms(scale(35));
                     }
                 }
@@ -1402,7 +1422,7 @@ mod tests {
                 |_| {},
                 || {
                     checks += 1;
-                    checks > 2
+                    checks > 3
                 },
             ),
             TickOutcome::Executed

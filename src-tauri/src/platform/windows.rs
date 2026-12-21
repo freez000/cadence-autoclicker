@@ -45,6 +45,42 @@ impl Win32WindowInspector {
         self.own_pid != 0 && pid == self.own_pid
     }
 
+    /// Lock-free, SendMessage-free root HWND & PID lookup for a screen coordinate.
+    /// Safe to call at 60+ Hz during Macro recording without stalling on hung windows.
+    pub fn root_hwnd_pid_at_point(&self, x: i32, y: i32) -> Option<(isize, u32)> {
+        let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let target = if root.0.is_null() { hwnd } else { root };
+        let mut pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(target, Some(&mut pid));
+        }
+        Some((target.0 as usize as isize, pid))
+    }
+
+    /// Lock-free, SendMessage-free root HWND & PID lookup for the foreground window.
+    pub fn foreground_root_hwnd_pid(&self) -> Option<(isize, u32)> {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let target = if root.0.is_null() { hwnd } else { root };
+        let mut pid: u32 = 0;
+        unsafe {
+            let _ = GetWindowThreadProcessId(target, Some(&mut pid));
+        }
+        Some((target.0 as usize as isize, pid))
+    }
+
+    pub fn is_valid_window(hwnd: isize) -> bool {
+        let h = HWND(hwnd as usize as *mut c_void);
+        !h.0.is_null() && unsafe { IsWindow(Some(h)).as_bool() }
+    }
+
     fn read_title(hwnd: HWND) -> String {
         let len = unsafe { GetWindowTextLengthW(hwnd) };
         if len <= 0 {

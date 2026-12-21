@@ -14,8 +14,56 @@ use crate::core::storage::ProfileStorage;
 use crate::models::ModuleKind;
 use crate::runtime::CadenceRuntime;
 
+#[cfg(windows)]
+struct SingleInstanceGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    unsafe {
+        let Ok(handle) = CreateMutexW(None, false, w!("Local\\CadenceSingleInstanceMutex"))
+        else {
+            return None;
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            if let Ok(hwnd) = FindWindowW(None, w!("Cadence")) {
+                if !hwnd.0.is_null() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    let _instance_guard = match acquire_single_instance() {
+        Some(g) => g,
+        None => return,
+    };
+
     let app = tauri::Builder::default()
         .setup(|app| {
             let config_dir = app
@@ -168,7 +216,6 @@ pub fn run() {
             commands::test_pulse,
             commands::start_capture,
             commands::cancel_capture,
-            commands::start_macro_recording,
             commands::start_macro_recording_session,
             commands::cancel_macro_countdown,
             commands::stop_macro_recording,

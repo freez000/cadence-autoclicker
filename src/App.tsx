@@ -109,14 +109,13 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.3.0");
+  const [version, setVersion] = useState("0.4.0");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
   const [conflictLabel, setConflictLabel] = useState<string | null>(null);
   const [pressedButton, setPressedButton] = useState<MouseButtonKind | null>(null);
   const [pressedVk, setPressedVk] = useState<number | null>(null);
-  const [recordCountdown, setRecordCountdown] = useState<number | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
     x: 0,
@@ -128,7 +127,6 @@ function MainWindow() {
   const pickTargetRef = useRef<{ kind: "mouse" } | { kind: "macro_step"; stepId: string }>({
     kind: "mouse",
   });
-  const countdownTimerRef = useRef<number | null>(null);
   const flashTimer = useRef<number | null>(null);
   const mousePulseTimer = useRef<number | null>(null);
   const keyPulseTimer = useRef<number | null>(null);
@@ -355,7 +353,6 @@ function MainWindow() {
       if (flashTimer.current) window.clearTimeout(flashTimer.current);
       if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
       if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
-      if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
     };
   }, [applyCapturedBinding, persistStore, triggerVisualPulse]);
 
@@ -380,38 +377,13 @@ function MainWindow() {
     cancelCapture();
   }, [cancelCapture, persistStore]);
 
-  const handleToggleMacroRecord = useCallback(() => {
-    if (countdownTimerRef.current) {
-      window.clearInterval(countdownTimerRef.current);
-      countdownTimerRef.current = null;
-      setRecordCountdown(null);
-      return;
-    }
-    if (telemetry.macro_recording) {
+  const handleStopMacroRecord = useCallback(() => {
+    if (telemetry.record_countdown_secs !== null && telemetry.record_countdown_secs > 0) {
+      void bridge.cancelMacroCountdown();
+    } else {
       void bridge.stopMacroRecording();
-      return;
     }
-    const secs = activeProfile.macro_config.record_countdown_secs;
-    if (!secs || secs <= 0) {
-      void bridge.startMacroRecording();
-      return;
-    }
-    setRecordCountdown(secs);
-    let remaining = secs;
-    countdownTimerRef.current = window.setInterval(() => {
-      remaining -= 1;
-      if (remaining <= 0) {
-        if (countdownTimerRef.current) {
-          window.clearInterval(countdownTimerRef.current);
-          countdownTimerRef.current = null;
-        }
-        setRecordCountdown(null);
-        void bridge.startMacroRecording();
-      } else {
-        setRecordCountdown(remaining);
-      }
-    }, 1000);
-  }, [activeProfile.macro_config.record_countdown_secs, telemetry.macro_recording]);
+  }, [telemetry.record_countdown_secs]);
 
   const updateActiveProfile = useCallback(
     (updater: (p: typeof activeProfile) => typeof activeProfile) => {
@@ -642,12 +614,14 @@ function MainWindow() {
           <MacroTab
             config={activeProfile.macro_config}
             telemetry={telemetry}
-            recordCountdown={recordCountdown}
+            windows={windows}
+            onRefreshWindows={refreshWindows}
             onChange={(macro_config) =>
               updateActiveProfile((p) => ({ ...p, macro_config }))
             }
             onTogglePlay={() => void bridge.toggleModule("macro").then(setTelemetry)}
-            onToggleRecord={handleToggleMacroRecord}
+            onStartRecordSession={(opts) => void bridge.startMacroRecordingSession(opts)}
+            onStopRecord={handleStopMacroRecord}
             onStartCapturePlayHotkey={() =>
               startCapture({ mode: "hotkey", slot: "macro_play" })
             }

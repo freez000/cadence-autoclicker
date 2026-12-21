@@ -1,5 +1,11 @@
-import { type KeyboardEvent as ReactKeyboardEvent, useState } from "react";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  AppWindow,
   ArrowDown,
   ArrowUp,
   Check,
@@ -14,6 +20,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Square,
   Trash2,
 } from "lucide-react";
@@ -23,12 +30,16 @@ import { domEventToVk } from "../lib/vkMap";
 import type {
   ClickKind,
   MacroProfileConfig,
+  MacroRecordMode,
+  MacroRecordSessionOptions,
   MacroRepeatMode,
+  MacroReplayTarget,
   MacroScript,
   MacroStep,
   MouseButtonKind,
   TelemetrySnapshot,
   TriggerMode,
+  WindowEntry,
 } from "../types/cadence";
 import { MonoSelect } from "./ui/MonoSelect";
 import { MonoStepper } from "./ui/MonoStepper";
@@ -38,10 +49,12 @@ import { ToggleSwitch } from "./ui/ToggleSwitch";
 interface MacroTabProps {
   config: MacroProfileConfig;
   telemetry: TelemetrySnapshot;
-  recordCountdown: number | null;
+  windows: WindowEntry[];
+  onRefreshWindows: () => void;
   onChange: (next: MacroProfileConfig) => void;
   onTogglePlay: () => void;
-  onToggleRecord: () => void;
+  onStartRecordSession: (options: MacroRecordSessionOptions) => void;
+  onStopRecord: () => void;
   onStartCapturePlayHotkey: () => void;
   onStartCaptureRecordHotkey: () => void;
   onStartCaptureStepKey: (stepId: string) => void;
@@ -90,7 +103,7 @@ function stepSummary(step: MacroStep): {
     case "key_up":
       return { title: `${step.label} up`, sub: "", kind: "key" };
     case "delay":
-      return { title: `Delay`, sub: `${step.ms}ms`, kind: "delay" };
+      return { title: "Delay", sub: `${step.ms}ms`, kind: "delay" };
   }
 }
 
@@ -112,6 +125,14 @@ function setRepeat(step: MacroStep, repeat: number): MacroStep {
   return { ...step, repeat: Math.max(1, Math.min(999, repeat)) };
 }
 
+function parseNumericText(raw: string, max: number): number | null {
+  const cleaned = raw.replace(/[^\d]/g, "");
+  if (cleaned === "") return 0;
+  const n = Number(cleaned);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(max, n));
+}
+
 let stepSeq = 1;
 function makeStepId(): string {
   stepSeq += 1;
@@ -121,10 +142,12 @@ function makeStepId(): string {
 export function MacroTab({
   config,
   telemetry,
-  recordCountdown,
+  windows,
+  onRefreshWindows,
   onChange,
   onTogglePlay,
-  onToggleRecord,
+  onStartRecordSession,
+  onStopRecord,
   onStartCapturePlayHotkey,
   onStartCaptureRecordHotkey,
   onStartCaptureStepKey,
@@ -134,14 +157,56 @@ export function MacroTab({
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameText, setRenameText] = useState("");
+  const [quickInputVal, setQuickInputVal] = useState("");
+
+  // Record sub-menu popover state
+  const [recMenuOpen, setRecMenuOpen] = useState(false);
+  const [recMode, setRecMode] = useState<MacroRecordMode>("live");
+  const [recTargetHwnd, setRecTargetHwnd] = useState<number | null>(null);
+  const recWrapRef = useRef<HTMLDivElement | null>(null);
+
+  // Pointer-event drag-and-drop state (works identically in WebView2 and JSDOM)
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
-  const [quickInputVal, setQuickInputVal] = useState("");
+  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const dragIndexRef = useRef<number | null>(null);
+  const dragOverRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   const activeMacro =
     config.macros.find((m) => m.id === config.active_macro_id) ?? config.macros[0];
   const selectedStep =
     activeMacro.steps.find((s) => s.id === selectedStepId) ?? activeMacro.steps[0] ?? null;
+
+  const isCountingDown =
+    telemetry.record_countdown_secs !== null && telemetry.record_countdown_secs > 0;
+  const isRecBusy = telemetry.macro_recording || isCountingDown;
+
+  // Close record popover on outside click or Escape
+  useEffect(() => {
+    if (!recMenuOpen) return;
+    function onDocDown(e: MouseEvent) {
+      if (recWrapRef.current && !recWrapRef.current.contains(e.target as Node)) {
+        setRecMenuOpen(false);
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setRecMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [recMenuOpen]);
 
   function updateActiveMacro(updater: (m: MacroScript) => MacroScript) {
     const macros = config.macros.map((m) => (m.id === activeMacro.id ? updater(m) : m));
@@ -159,6 +224,9 @@ export function MacroTab({
       jitter_enabled: false,
       jitter_ms: 0,
       default_gap_ms: 60,
+      replay_target: "direct",
+      captured_window_hwnd: null,
+      captured_window_label: null,
     };
     onChange({
       ...config,
@@ -273,7 +341,13 @@ export function MacroTab({
   }
 
   function reorderStep(from: number, to: number) {
-    if (from === to || from < 0 || to < 0 || from >= activeMacro.steps.length || to >= activeMacro.steps.length) {
+    if (
+      from === to ||
+      from < 0 ||
+      to < 0 ||
+      from >= activeMacro.steps.length ||
+      to >= activeMacro.steps.length
+    ) {
       return;
     }
     updateActiveMacro((m) => {
@@ -282,6 +356,60 @@ export function MacroTab({
       next.splice(to, 0, item);
       return { ...m, steps: next };
     });
+  }
+
+  function beginPointerDrag(index: number, e: React.PointerEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    dragCleanupRef.current?.();
+    dragIndexRef.current = index;
+    dragOverRef.current = index;
+    setDragIndex(index);
+    setDragOverIndex(index);
+
+    const onMove = (ev: PointerEvent) => {
+      if (dragIndexRef.current === null) return;
+      const y = ev.clientY;
+      if (!Number.isFinite(y)) return;
+      let target = dragIndexRef.current;
+      let closestDist = Number.POSITIVE_INFINITY;
+      rowRefs.current.forEach((el, idx) => {
+        const rect = el.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        const dist = Math.abs(y - mid);
+        if (dist < closestDist) {
+          closestDist = dist;
+          target = idx;
+        }
+      });
+      dragOverRef.current = target;
+      setDragOverIndex(target);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      dragCleanupRef.current = null;
+    };
+
+    const onUp = () => {
+      cleanup();
+      const from = dragIndexRef.current;
+      const to = dragOverRef.current;
+      dragIndexRef.current = null;
+      dragOverRef.current = null;
+      setDragIndex(null);
+      setDragOverIndex(null);
+      if (from !== null && to !== null && from !== to) {
+        reorderStep(from, to);
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   function duplicateStep(index: number) {
@@ -329,14 +457,36 @@ export function MacroTab({
     }
   }
 
+  function launchRecording() {
+    const selectedWin =
+      recMode === "window" ? windows.find((w) => w.hwnd === recTargetHwnd) ?? null : null;
+    const targetHwnd = selectedWin ? selectedWin.hwnd : recTargetHwnd;
+    const targetLabel = selectedWin
+      ? selectedWin.process_name || selectedWin.title
+      : activeMacro.captured_window_label;
+    setRecMenuOpen(false);
+    onStartRecordSession({
+      mode: recMode,
+      target_hwnd: recMode === "window" ? targetHwnd : null,
+      target_label: recMode === "window" ? targetLabel : null,
+      countdown_secs: config.record_countdown_secs,
+      record_delays: config.record_delays,
+      record_mouse_moves: config.record_mouse_moves,
+      append: config.record_append,
+    });
+  }
+
   const totalDurationMs = activeMacro.steps.reduce((acc, s) => {
     if (!s.enabled) return acc;
     if (s.type === "delay") return acc + s.ms;
     const reps = getRepeat(s);
     const interGap = reps > 1 ? (reps - 1) * 35 : 0;
-    const body = s.type === "key_tap" ? reps * s.dwell_ms + interGap : s.type === "mouse_click" ? interGap : 0;
+    const body =
+      s.type === "key_tap" ? reps * s.dwell_ms + interGap : s.type === "mouse_click" ? interGap : 0;
     return acc + body + s.delay_after_ms;
   }, 0);
+
+  const stopKeyLabel = config.record_hotkey?.label ?? "F9";
 
   return (
     <div className="macro-layout">
@@ -417,24 +567,172 @@ export function MacroTab({
         </div>
 
         <div className="row-inline">
-          <MonoTooltip text={strings.tipRecord} placement="bottom">
-            <button
-              type="button"
-              className={`btn btn-sm ${
-                telemetry.macro_recording || recordCountdown !== null ? "btn-record-active" : ""
-              }`}
-              onClick={onToggleRecord}
-            >
-              <CircleDot size={13} strokeWidth={1.75} />
-              <span>
-                {telemetry.macro_recording
-                  ? strings.stopRecord
-                  : recordCountdown !== null
-                  ? `${strings.recordingIn} ${recordCountdown}s`
-                  : strings.record}
-              </span>
-            </button>
-          </MonoTooltip>
+          <div className="macro-rec-wrap" ref={recWrapRef}>
+            <MonoTooltip text={strings.tipRecord} placement="bottom">
+              <button
+                type="button"
+                className={`btn btn-sm ${isRecBusy ? "btn-record-active" : ""}`}
+                aria-expanded={recMenuOpen}
+                onClick={() => {
+                  if (isRecBusy) {
+                    onStopRecord();
+                    return;
+                  }
+                  const next = !recMenuOpen;
+                  setRecMenuOpen(next);
+                  if (next) {
+                    onRefreshWindows();
+                    if (activeMacro.captured_window_hwnd && !recTargetHwnd) {
+                      setRecTargetHwnd(activeMacro.captured_window_hwnd);
+                    }
+                  }
+                }}
+              >
+                <CircleDot size={13} strokeWidth={1.75} />
+                <span>
+                  {telemetry.macro_recording
+                    ? `${strings.stopRecord} (${stopKeyLabel})`
+                    : isCountingDown
+                    ? `${strings.recordingIn} ${telemetry.record_countdown_secs}s`
+                    : strings.record}
+                </span>
+              </button>
+            </MonoTooltip>
+
+            {recMenuOpen && (
+              <div className="macro-rec-popover" role="dialog" aria-label={strings.record}>
+                <div className="segmented" style={{ width: "100%" }}>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    style={{ flex: 1 }}
+                    data-active={recMode === "live"}
+                    onClick={() => setRecMode("live")}
+                  >
+                    {strings.recordLive}
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    style={{ flex: 1 }}
+                    data-active={recMode === "window"}
+                    onClick={() => {
+                      setRecMode("window");
+                      onRefreshWindows();
+                    }}
+                  >
+                    {strings.recordWindow}
+                  </button>
+                </div>
+
+                {recMode === "window" && (
+                  <div className="row" style={{ gap: 6 }}>
+                    <MonoSelect
+                      compact
+                      minWidth={210}
+                      maxWidth={228}
+                      ariaLabel={strings.selectGameWindow}
+                      placeholder={strings.selectGameWindow}
+                      value={recTargetHwnd ? String(recTargetHwnd) : ""}
+                      options={windows.map((w) => ({
+                        value: String(w.hwnd),
+                        label: w.title,
+                        sublabel: w.process_name || undefined,
+                      }))}
+                      onChange={(val) => setRecTargetHwnd(val ? Number(val) : null)}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ width: 25, height: 25 }}
+                      aria-label={strings.refresh}
+                      onClick={onRefreshWindows}
+                    >
+                      <RefreshCw size={11} strokeWidth={1.75} />
+                    </button>
+                  </div>
+                )}
+
+                <div className="row">
+                  <span className="section-hint">{strings.stopKey}</span>
+                  <button
+                    type="button"
+                    className="keycap-pill"
+                    onClick={() => {
+                      setRecMenuOpen(false);
+                      onStartCaptureRecordHotkey();
+                    }}
+                  >
+                    {stopKeyLabel}
+                  </button>
+                </div>
+
+                <div className="row">
+                  <span className="section-hint">{strings.countdown}</span>
+                  <div className="segmented">
+                    {[0, 3, 5].map((secs) => (
+                      <button
+                        key={secs}
+                        type="button"
+                        className="seg-btn"
+                        data-active={config.record_countdown_secs === secs}
+                        onClick={() => onChange({ ...config, record_countdown_secs: secs })}
+                      >
+                        {secs}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="row">
+                  <span className="section-hint">Mode</span>
+                  <div className="segmented">
+                    <button
+                      type="button"
+                      className="seg-btn"
+                      data-active={!config.record_append}
+                      onClick={() => onChange({ ...config, record_append: false })}
+                    >
+                      {strings.recordReplace}
+                    </button>
+                    <button
+                      type="button"
+                      className="seg-btn"
+                      data-active={config.record_append}
+                      onClick={() => onChange({ ...config, record_append: true })}
+                    >
+                      {strings.recordAppend}
+                    </button>
+                  </div>
+                </div>
+
+                <ToggleSwitch
+                  checked={config.record_delays}
+                  onChange={(record_delays) => onChange({ ...config, record_delays })}
+                  label={strings.recordDelays}
+                />
+
+                <ToggleSwitch
+                  checked={config.record_mouse_moves}
+                  onChange={(record_mouse_moves) => onChange({ ...config, record_mouse_moves })}
+                  label={strings.recordMoves}
+                />
+
+                <p className="macro-rec-note">{strings.recordBorderHint}</p>
+
+                <button
+                  type="button"
+                  className="btn btn-sm btn-record-start"
+                  disabled={recMode === "window" && !recTargetHwnd}
+                  onClick={launchRecording}
+                >
+                  <CircleDot size={12} strokeWidth={2} />
+                  <span>{strings.startCapture}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <MonoTooltip text={strings.tipPlay} placement="bottom">
             <button
               type="button"
@@ -464,44 +762,44 @@ export function MacroTab({
         </div>
       </div>
 
-      {/* Quick Sequence Bar: type e, s, f directly to chain steps */}
-      <div className="macro-quick-bar">
-        <span className="section-hint" style={{ whiteSpace: "nowrap" }}>
-          {strings.quickSeqHint}
-        </span>
-        <input
-          type="text"
-          className="macro-quick-input"
-          aria-label="Quick key sequence"
-          placeholder={strings.quickSeqPlaceholder}
-          value={quickInputVal}
-          onChange={(e) => setQuickInputVal(e.target.value)}
-          onKeyDown={handleQuickKeyDown}
-        />
-        <button type="button" className="btn btn-sm" onClick={() => addMouseClickStep("left")}>
-          {strings.addLClick}
-        </button>
-        <button type="button" className="btn btn-sm" onClick={() => addMouseClickStep("right")}>
-          {strings.addRClick}
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() => addStep({ type: "delay", id: makeStepId(), ms: 100, enabled: true })}
-        >
-          {strings.addDelay}
-        </button>
-      </div>
-
       <div className="macro-body">
         <div className="macro-timeline" tabIndex={0} onKeyDown={handleListKeyDown}>
+          {/* Quick sequence bar cleanly inside the left timeline pane */}
+          <div className="macro-quick-bar">
+            <span className="section-hint" style={{ whiteSpace: "nowrap" }}>
+              {strings.quickSeqHint}
+            </span>
+            <input
+              type="text"
+              className="macro-quick-input"
+              aria-label="Quick key sequence"
+              placeholder={strings.quickSeqPlaceholder}
+              value={quickInputVal}
+              onChange={(e) => setQuickInputVal(e.target.value)}
+              onKeyDown={handleQuickKeyDown}
+            />
+            <button type="button" className="btn btn-sm" onClick={() => addMouseClickStep("left")}>
+              {strings.addLClick}
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => addMouseClickStep("right")}>
+              {strings.addRClick}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => addStep({ type: "delay", id: makeStepId(), ms: 100, enabled: true })}
+            >
+              {strings.addDelay}
+            </button>
+          </div>
+
           <div className="macro-list-head">
             <span />
-            <span>#</span>
+            <span style={{ textAlign: "center" }}>#</span>
             <span />
             <span>Action</span>
             <span style={{ textAlign: "center" }}>Repeat</span>
-            <span style={{ textAlign: "right" }}>+ms</span>
+            <span style={{ textAlign: "center" }}>+ms</span>
             <span style={{ textAlign: "right" }}>Order</span>
           </div>
 
@@ -522,32 +820,21 @@ export function MacroTab({
                 return (
                   <div
                     key={step.id}
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(idx, el);
+                      else rowRefs.current.delete(idx);
+                    }}
                     className="macro-row"
-                    draggable
                     data-selected={isSelected}
                     data-executing={isExecuting}
                     data-muted={!step.enabled}
-                    data-drag-over={dragOverIndex === idx && dragIndex !== idx}
-                    onDragStart={() => setDragIndex(idx)}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragOverIndex(idx);
-                    }}
-                    onDragLeave={() => setDragOverIndex(null)}
-                    onDrop={() => {
-                      if (dragIndex !== null) reorderStep(dragIndex, idx);
-                      setDragIndex(null);
-                      setDragOverIndex(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragIndex(null);
-                      setDragOverIndex(null);
-                    }}
+                    data-dragging={dragIndex === idx}
+                    data-drag-over={dragOverIndex === idx && dragIndex !== null && dragIndex !== idx}
                     onClick={() => setSelectedStepId(step.id)}
                   >
                     <span
                       className="row-inline"
-                      style={{ gap: 2 }}
+                      style={{ justifyContent: "center" }}
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
@@ -561,11 +848,18 @@ export function MacroTab({
                         {step.enabled ? <Check size={10} strokeWidth={2.5} /> : null}
                       </button>
                     </span>
-                    <span className="tabular row-inline" style={{ fontSize: 10, opacity: 0.6, gap: 2 }}>
-                      <GripVertical size={10} strokeWidth={1.75} style={{ opacity: 0.5 }} />
+                    <span
+                      className="tabular macro-drag-handle"
+                      data-drag-handle="true"
+                      aria-label={`Drag step ${idx + 1}`}
+                      style={{ fontSize: 10, opacity: 0.65, justifyContent: "center" }}
+                      onPointerDown={(e) => beginPointerDrag(idx, e)}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <GripVertical size={11} strokeWidth={1.75} />
                       {String(idx + 1).padStart(2, "0")}
                     </span>
-                    <span style={{ display: "inline-flex" }}>
+                    <span style={{ display: "inline-flex", justifyContent: "center" }}>
                       {info.kind === "mouse" ? (
                         <MousePointerClick size={12} strokeWidth={1.75} />
                       ) : info.kind === "key" ? (
@@ -628,27 +922,30 @@ export function MacroTab({
                         </span>
                       ) : (
                         <span className="telemetry-sub" style={{ fontSize: 10 }}>
-                          —
+                          --
                         </span>
                       )}
                     </span>
 
-                    <span onClick={(e) => e.stopPropagation()}>
+                    <span
+                      style={{ display: "flex", justifyContent: "center" }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {step.type !== "delay" ? (
                         <input
-                          type="number"
+                          type="text"
+                          inputMode="numeric"
                           className="macro-gap-input"
                           aria-label={`Delay after step ${idx + 1}`}
-                          min={0}
-                          max={600000}
-                          value={afterMs}
-                          onChange={(e) =>
-                            updateStep(setDelayAfter(step, Number(e.target.value) || 0))
-                          }
+                          value={String(afterMs)}
+                          onChange={(e) => {
+                            const n = parseNumericText(e.target.value, 600_000);
+                            if (n !== null) updateStep(setDelayAfter(step, n));
+                          }}
                         />
                       ) : (
                         <span className="telemetry-sub" style={{ fontSize: 10 }}>
-                          —
+                          --
                         </span>
                       )}
                     </span>
@@ -703,7 +1000,7 @@ export function MacroTab({
 
           <div
             style={{
-              height: 30,
+              height: 32,
               borderTop: "1px solid var(--border-subtle)",
               padding: "0 10px",
               display: "flex",
@@ -712,6 +1009,7 @@ export function MacroTab({
               gap: 8,
               fontSize: 11,
               color: "var(--text-muted)",
+              flexShrink: 0,
             }}
           >
             <div className="row-inline" style={{ gap: 6 }}>
@@ -727,24 +1025,23 @@ export function MacroTab({
             <div className="row-inline" style={{ gap: 6 }}>
               <span style={{ fontSize: 10.5 }}>{strings.defaultGap}</span>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 className="macro-gap-input"
-                style={{ width: 52, height: 20 }}
+                style={{ width: 54, height: 22 }}
                 aria-label={strings.defaultGap}
-                min={0}
-                max={60000}
-                value={activeMacro.default_gap_ms}
-                onChange={(e) =>
-                  updateActiveMacro((m) => ({
-                    ...m,
-                    default_gap_ms: Math.max(0, Math.min(60_000, Number(e.target.value) || 0)),
-                  }))
-                }
+                value={String(activeMacro.default_gap_ms)}
+                onChange={(e) => {
+                  const n = parseNumericText(e.target.value, 60_000);
+                  if (n !== null) {
+                    updateActiveMacro((m) => ({ ...m, default_gap_ms: n }));
+                  }
+                }}
               />
               <button
                 type="button"
                 className="btn btn-sm"
-                style={{ height: 20, padding: "0 7px", fontSize: 10 }}
+                style={{ height: 22, padding: "0 8px", fontSize: 10.5 }}
                 onClick={applyGapToAll}
               >
                 {strings.applyAll}
@@ -766,7 +1063,7 @@ export function MacroTab({
                   min={1}
                   max={600000}
                   unit="MS"
-                  width={116}
+                  width={122}
                   value={selectedStep.ms}
                   onChange={(ms) => updateStep({ ...selectedStep, ms })}
                 />
@@ -778,7 +1075,7 @@ export function MacroTab({
                   <MonoSelect
                     compact
                     align="right"
-                    minWidth={112}
+                    minWidth={116}
                     ariaLabel={strings.targetButton}
                     value={selectedStep.button}
                     options={[
@@ -794,7 +1091,7 @@ export function MacroTab({
                   <MonoSelect
                     compact
                     align="right"
-                    minWidth={112}
+                    minWidth={116}
                     ariaLabel={strings.clickType}
                     value={selectedStep.click_kind}
                     options={[
@@ -832,38 +1129,42 @@ export function MacroTab({
                   </div>
                 </div>
                 {selectedStep.x !== null && selectedStep.y !== null && (
-                  <div className="row" style={{ gap: 6 }}>
-                    <MonoStepper
-                      ariaLabel="Step fixed X"
-                      unit="X"
-                      min={-10000}
-                      max={20000}
-                      step={10}
-                      width={86}
-                      value={selectedStep.x}
-                      onChange={(x) => updateStep({ ...selectedStep, x })}
-                    />
-                    <MonoStepper
-                      ariaLabel="Step fixed Y"
-                      unit="Y"
-                      min={-10000}
-                      max={20000}
-                      step={10}
-                      width={86}
-                      value={selectedStep.y}
-                      onChange={(y) => updateStep({ ...selectedStep, y })}
-                    />
-                    <MonoTooltip text={strings.tipPick}>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={strings.pickPoint}
-                        onClick={() => onStartPickStepPoint(selectedStep.id)}
-                      >
-                        <Crosshair size={13} strokeWidth={1.75} />
-                      </button>
-                    </MonoTooltip>
-                  </div>
+                  <>
+                    <div className="row" style={{ gap: 6 }}>
+                      <MonoStepper
+                        ariaLabel="Step fixed X"
+                        unit="X"
+                        min={-10000}
+                        max={20000}
+                        step={10}
+                        width={116}
+                        value={selectedStep.x}
+                        onChange={(x) => updateStep({ ...selectedStep, x })}
+                      />
+                      <MonoStepper
+                        ariaLabel="Step fixed Y"
+                        unit="Y"
+                        min={-10000}
+                        max={20000}
+                        step={10}
+                        width={116}
+                        value={selectedStep.y}
+                        onChange={(y) => updateStep({ ...selectedStep, y })}
+                      />
+                    </div>
+                    <div className="row" style={{ justifyContent: "flex-end" }}>
+                      <MonoTooltip text={strings.tipPick}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onStartPickStepPoint(selectedStep.id)}
+                        >
+                          <Crosshair size={12} strokeWidth={1.75} />
+                          <span>{strings.pickPoint}</span>
+                        </button>
+                      </MonoTooltip>
+                    </div>
+                  </>
                 )}
                 <div className="row">
                   <span className="section-hint">{strings.repeat}</span>
@@ -872,7 +1173,7 @@ export function MacroTab({
                     min={1}
                     max={999}
                     unit="X"
-                    width={96}
+                    width={116}
                     value={selectedStep.repeat}
                     onChange={(repeat) => updateStep({ ...selectedStep, repeat })}
                   />
@@ -884,7 +1185,7 @@ export function MacroTab({
                     min={0}
                     max={600000}
                     unit="MS"
-                    width={106}
+                    width={116}
                     value={selectedStep.delay_after_ms}
                     onChange={(delay_after_ms) => updateStep({ ...selectedStep, delay_after_ms })}
                   />
@@ -927,7 +1228,7 @@ export function MacroTab({
                     min={1}
                     max={999}
                     unit="X"
-                    width={96}
+                    width={116}
                     value={selectedStep.repeat}
                     onChange={(repeat) => updateStep({ ...selectedStep, repeat })}
                   />
@@ -939,7 +1240,7 @@ export function MacroTab({
                     min={1}
                     max={5000}
                     unit="MS"
-                    width={106}
+                    width={116}
                     value={selectedStep.dwell_ms}
                     onChange={(dwell_ms) => updateStep({ ...selectedStep, dwell_ms })}
                   />
@@ -951,7 +1252,7 @@ export function MacroTab({
                     min={0}
                     max={600000}
                     unit="MS"
-                    width={106}
+                    width={116}
                     value={selectedStep.delay_after_ms}
                     onChange={(delay_after_ms) => updateStep({ ...selectedStep, delay_after_ms })}
                   />
@@ -975,6 +1276,36 @@ export function MacroTab({
 
           <div className="section-block">
             <h2 className="section-title">{strings.playback}</h2>
+
+            <div className="row">
+              <span className="section-hint">{strings.replayTarget}</span>
+              <div className="segmented">
+                {(["direct", "background_window"] as MacroReplayTarget[]).map((rt) => (
+                  <button
+                    key={rt}
+                    type="button"
+                    className="seg-btn"
+                    data-active={activeMacro.replay_target === rt}
+                    onClick={() =>
+                      updateActiveMacro((m) => ({ ...m, replay_target: rt }))
+                    }
+                  >
+                    {rt === "direct" ? strings.replayDirect : strings.replayWindow}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {activeMacro.replay_target === "background_window" && (
+              <div className="row">
+                <span className="section-hint">{strings.capturedFrom}</span>
+                <span className="macro-win-badge">
+                  <AppWindow size={10} strokeWidth={1.75} />
+                  <span>{activeMacro.captured_window_label ?? strings.noWindowCaptured}</span>
+                </span>
+              </div>
+            )}
+
             <div className="row">
               <span className="section-hint">{strings.repeat}</span>
               <div className="segmented">
@@ -1011,7 +1342,7 @@ export function MacroTab({
                   ariaLabel="Repeat count"
                   min={1}
                   max={9999}
-                  width={106}
+                  width={116}
                   value={activeMacro.repeat_mode.value}
                   onChange={(value) =>
                     updateActiveMacro((m) => ({
@@ -1070,63 +1401,12 @@ export function MacroTab({
                 min={0}
                 max={2000}
                 unit="MS"
-                width={86}
+                width={96}
                 disabled={!activeMacro.jitter_enabled}
                 value={activeMacro.jitter_ms}
                 onChange={(jitter_ms) => updateActiveMacro((m) => ({ ...m, jitter_ms }))}
               />
             </div>
-
-            <div className="row">
-              <span className="section-hint">{strings.countdown}</span>
-              <div className="segmented">
-                {[0, 3, 5].map((secs) => (
-                  <button
-                    key={secs}
-                    type="button"
-                    className="seg-btn"
-                    data-active={config.record_countdown_secs === secs}
-                    onClick={() => onChange({ ...config, record_countdown_secs: secs })}
-                  >
-                    {secs}s
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="row">
-              <span className="section-hint">{strings.recordHotkey} mode</span>
-              <div className="segmented">
-                <button
-                  type="button"
-                  className="seg-btn"
-                  data-active={!config.record_append}
-                  onClick={() => onChange({ ...config, record_append: false })}
-                >
-                  {strings.recordReplace}
-                </button>
-                <button
-                  type="button"
-                  className="seg-btn"
-                  data-active={config.record_append}
-                  onClick={() => onChange({ ...config, record_append: true })}
-                >
-                  {strings.recordAppend}
-                </button>
-              </div>
-            </div>
-
-            <ToggleSwitch
-              checked={config.record_delays}
-              onChange={(record_delays) => onChange({ ...config, record_delays })}
-              label={strings.recordDelays}
-            />
-
-            <ToggleSwitch
-              checked={config.record_mouse_moves}
-              onChange={(record_mouse_moves) => onChange({ ...config, record_mouse_moves })}
-              label={strings.recordMoves}
-            />
 
             <div className="row">
               <span className="section-hint">{strings.playHotkey}</span>
@@ -1137,7 +1417,7 @@ export function MacroTab({
             <div className="row">
               <span className="section-hint">{strings.recordHotkey}</span>
               <button type="button" className="keycap-pill" onClick={onStartCaptureRecordHotkey}>
-                {config.record_hotkey?.label ?? "--"}
+                {stopKeyLabel}
               </button>
             </div>
           </div>

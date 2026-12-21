@@ -25,7 +25,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.3.0",
+    version: "0.4.0",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -33,11 +33,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.3.0")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.4.0")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
+describe("Cadence v0.4.0 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -48,7 +48,7 @@ describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
     expect(screen.getByRole("button", { name: "Hide 3D mouse" })).toBeInTheDocument();
   });
 
-  it("uses zero native HTML <select>, <input type=checkbox>, or <input type=range>", async () => {
+  it("uses zero native HTML <select>, <input type=checkbox>, <input type=range>, or <input type=number>", async () => {
     const { container } = await renderMainReady();
 
     for (const tabName of ["Mouse", "Keyboard", "Macro", "Settings"]) {
@@ -56,6 +56,7 @@ describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
       expect(container.querySelectorAll("select")).toHaveLength(0);
       expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
       expect(container.querySelectorAll('input[type="range"]')).toHaveLength(0);
+      expect(container.querySelectorAll('input[type="number"]')).toHaveLength(0);
     }
   });
 
@@ -171,11 +172,11 @@ describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
     fireEvent.click(screen.getByRole("button", { name: "+ L-Click" }));
     expect(screen.getByText("4 steps")).toBeInTheDocument();
 
-    // Apply default gap to all steps
+    // Apply default gap to all steps (custom text/numeric input, zero native spinner)
     const gapInput = screen.getByLabelText("Default gap");
     fireEvent.change(gapInput, { target: { value: "120" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply all" }));
-    expect(screen.getByLabelText("Delay after step 1")).toHaveValue(120);
+    expect(screen.getByLabelText("Delay after step 1")).toHaveValue("120");
 
     // Mute step 2 (S)
     const muteBtns = screen.getAllByRole("button", { name: "Step muted" });
@@ -194,10 +195,14 @@ describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
       "Combo ESF (copy)"
     );
 
-    // Playback trigger mode, countdown, append
+    // Replay target toggle (Direct | Window)
+    const winBtn = screen.getByRole("button", { name: "Window" });
+    fireEvent.click(winBtn);
+    expect(winBtn).toHaveAttribute("data-active", "true");
+    expect(screen.getByText("No window captured")).toBeInTheDocument();
+
+    // Playback trigger mode
     fireEvent.click(screen.getByRole("button", { name: "Hold" }));
-    fireEvent.click(screen.getByRole("button", { name: "3s" }));
-    fireEvent.click(screen.getByRole("button", { name: "Append" }));
 
     // Repeat mode & speed
     fireEvent.click(screen.getByRole("button", { name: "Count" }));
@@ -207,6 +212,87 @@ describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
     // Clear all
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(screen.getByText("0 steps")).toBeInTheDocument();
+  });
+
+  it("opens Macro Record sub-menu (Live & Game window) and supports pointer drag-and-drop reorder", async () => {
+    vi.spyOn(bridge, "listOpenWindows").mockResolvedValue([
+      { hwnd: 7001, pid: 4321, title: "MyGame", process_name: "mygame.exe" },
+    ]);
+    const startSessionSpy = vi
+      .spyOn(bridge, "startMacroRecordingSession")
+      .mockResolvedValue(undefined);
+    await renderMainReady();
+
+    // Verify colored Pin (amber) & HUD (blue) classes on titlebar buttons
+    expect(screen.getByRole("button", { name: "Always on top" })).toHaveClass("icon-btn--pin");
+    expect(screen.getByRole("button", { name: "Toggle floating HUD" })).toHaveClass("icon-btn--hud");
+
+    fireEvent.click(screen.getByRole("button", { name: "Macro" }));
+
+    // Open Record sub-menu popover
+    fireEvent.click(screen.getByRole("button", { name: "Record" }));
+    const dialog = await screen.findByRole("dialog", { name: "Record" });
+    expect(dialog).toBeInTheDocument();
+
+    // Switch to Game window mode, choose window, select 3s countdown, launch session
+    fireEvent.click(screen.getByRole("button", { name: "Game window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select game window" }));
+    fireEvent.click(await screen.findByRole("option", { name: /MyGame/i }));
+    fireEvent.click(screen.getByRole("button", { name: "3s" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start capture" }));
+
+    expect(startSessionSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "window",
+        target_hwnd: 7001,
+        target_label: "mygame.exe",
+        countdown_secs: 3,
+      })
+    );
+
+    // Chain 2 keys and reorder via pointer drag-and-drop
+    const quick = screen.getByLabelText("Quick key sequence");
+    fireEvent.keyDown(quick, { key: "a", code: "KeyA" });
+    fireEvent.keyDown(quick, { key: "b", code: "KeyB" });
+
+    const rows = document.querySelectorAll(".macro-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("A");
+    expect(rows[1]).toHaveTextContent("B");
+
+    vi.spyOn(rows[0], "getBoundingClientRect").mockReturnValue({
+      top: 100,
+      bottom: 132,
+      left: 0,
+      right: 400,
+      width: 400,
+      height: 32,
+      x: 0,
+      y: 100,
+      toJSON: () => {},
+    });
+    vi.spyOn(rows[1], "getBoundingClientRect").mockReturnValue({
+      top: 132,
+      bottom: 164,
+      left: 0,
+      right: 400,
+      width: 400,
+      height: 32,
+      x: 0,
+      y: 132,
+      toJSON: () => {},
+    });
+
+    const handle0 = screen.getByLabelText("Drag step 1");
+    fireEvent.pointerDown(handle0, { clientY: 116 });
+    act(() => {
+      window.dispatchEvent(new MouseEvent("pointermove", { clientY: 150, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    });
+
+    const reordered = document.querySelectorAll(".macro-row");
+    expect(reordered[0]).toHaveTextContent("B");
+    expect(reordered[1]).toHaveTextContent("A");
   });
 
   it("portal MonoTooltip appears after hover intent and never sticks after leave or mousedown", async () => {
@@ -320,7 +406,7 @@ describe("Cadence v0.3.0 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.3.0",
+      version: "0.4.0",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();

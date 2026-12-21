@@ -5,6 +5,7 @@ import type {
   HotkeyBinding,
   HudConfig,
   InputPulse,
+  MacroRecordSessionOptions,
   MacroStep,
   ModuleKind,
   Profile,
@@ -61,6 +62,9 @@ export function createDefaultProfile(id: string, name: string): Profile {
           jitter_enabled: false,
           jitter_ms: 0,
           default_gap_ms: 60,
+          replay_target: "direct",
+          captured_window_hwnd: null,
+          captured_window_label: null,
         },
       ],
       record_delays: true,
@@ -124,6 +128,8 @@ export function createDefaultTelemetry(): TelemetrySnapshot {
     keyboard_running: false,
     macro_running: false,
     macro_recording: false,
+    record_countdown_secs: null,
+    record_mode: null,
     macro_step_index: null,
     guard: "clear",
     mouse_clicks: 0,
@@ -149,7 +155,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.3.0",
+        version: "0.4.0",
       };
     }
     return tauriInvoke<FullAppState>("get_state");
@@ -188,6 +194,16 @@ export const bridge = {
   async startMacroRecording(): Promise<void> {
     if (!isTauriEnv()) return;
     await tauriInvoke("start_macro_recording");
+  },
+
+  async startMacroRecordingSession(options: MacroRecordSessionOptions): Promise<void> {
+    if (!isTauriEnv()) return;
+    await tauriInvoke("start_macro_recording_session", { options });
+  },
+
+  async cancelMacroCountdown(): Promise<void> {
+    if (!isTauriEnv()) return;
+    await tauriInvoke("cancel_macro_countdown");
   },
 
   async stopMacroRecording(): Promise<MacroStep[]> {

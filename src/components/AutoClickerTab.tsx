@@ -290,7 +290,7 @@ export function AutoClickerTab({
                   min={-10000}
                   max={20000}
                   step={10}
-                  width={114}
+                  width={126}
                   value={config.position_mode.x}
                   onChange={(x) => {
                     if (config.position_mode.mode !== "fixed") return;
@@ -306,7 +306,7 @@ export function AutoClickerTab({
                   min={-10000}
                   max={20000}
                   step={10}
-                  width={114}
+                  width={126}
                   value={config.position_mode.y}
                   onChange={(y) => {
                     if (config.position_mode.mode !== "fixed") return;

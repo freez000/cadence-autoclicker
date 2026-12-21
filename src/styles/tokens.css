@@ -31,6 +31,12 @@
   --accent-red-hover: #dc2626;
   --accent-red-soft: rgba(239, 68, 68, 0.14);
   --accent-red-glow: rgba(185, 28, 28, 0.35);
+  --accent-amber-soft: rgba(245, 158, 11, 0.16);
+  --accent-amber-border: rgba(245, 158, 11, 0.55);
+  --accent-blue: #3b82f6;
+  --accent-blue-soft: rgba(59, 130, 246, 0.16);
+  --accent-blue-border: rgba(59, 130, 246, 0.55);
+  --accent-blue-glow: rgba(59, 130, 246, 0.42);
 
   --radius-grid: 0px;
   --radius-ctrl: 4px;
@@ -78,9 +84,27 @@ html.hud-window #root {
 button,
 input,
 select,
-textarea {
+textarea,
+optgroup {
   font-family: inherit;
   color: inherit;
+}
+
+input::placeholder,
+textarea::placeholder {
+  font-family: inherit;
+  color: var(--text-muted);
+}
+
+/* Eliminate default browser number spinner arrows everywhere */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 button:focus-visible,

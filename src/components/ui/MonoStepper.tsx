@@ -18,7 +18,7 @@ export function MonoStepper({
   max = 999999,
   step = 1,
   unit,
-  width = 112,
+  width = 122,
   disabled = false,
   ariaLabel,
   onChange,

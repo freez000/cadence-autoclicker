@@ -122,6 +122,19 @@ export type MacroRepeatMode =
   | { mode: "count"; value: number }
   | { mode: "loop" };
 
+export type MacroReplayTarget = "direct" | "background_window";
+export type MacroRecordMode = "live" | "window";
+
+export interface MacroRecordSessionOptions {
+  mode: MacroRecordMode;
+  target_hwnd: number | null;
+  target_label: string | null;
+  countdown_secs: number;
+  record_delays: boolean;
+  record_mouse_moves: boolean;
+  append: boolean;
+}
+
 export interface MacroScript {
   id: string;
   name: string;
@@ -131,6 +144,9 @@ export interface MacroScript {
   jitter_enabled: boolean;
   jitter_ms: number;
   default_gap_ms: number;
+  replay_target: MacroReplayTarget;
+  captured_window_hwnd: number | null;
+  captured_window_label: string | null;
 }
 
 export interface MacroProfileConfig {
@@ -221,6 +237,8 @@ export interface TelemetrySnapshot {
   keyboard_running: boolean;
   macro_running: boolean;
   macro_recording: boolean;
+  record_countdown_secs: number | null;
+  record_mode: MacroRecordMode | null;
   macro_step_index: number | null;
   guard: GuardStatus;
   mouse_clicks: number;

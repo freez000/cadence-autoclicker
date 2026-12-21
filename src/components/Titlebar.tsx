@@ -282,7 +282,7 @@ export function Titlebar({
         <MonoTooltip text={strings.tipPin} placement="bottom">
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn icon-btn--pin"
             data-active={alwaysOnTop}
             aria-label={strings.alwaysOnTop}
             onClick={onToggleAlwaysOnTop}
@@ -298,7 +298,7 @@ export function Titlebar({
         <MonoTooltip text={strings.tipHud} placement="bottom">
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn icon-btn--hud"
             data-active={hudVisible}
             aria-label={strings.toggleHud}
             onClick={onToggleHud}

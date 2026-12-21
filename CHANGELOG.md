@@ -4,6 +4,38 @@ All notable changes to Cadence are documented in this file.
 
 The format follows Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.4.0] - 2026-12-20
+
+### Added
+- **Macro Record Sub-Menu & Blue Win32 Recording Overlay** (`src-tauri/src/platform/rec_border_win32.rs`, `src/components/MacroTab.tsx`):
+  - Clicking **Record** opens a compact popover offering **Live capture** (full screen) or **Game window** capture (pick any open window + refresh).
+  - Pure-Win32 layered click-through blue border (`#3b82f6`, 4px strips, `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) and top-center pill showing `STARTING IN 3/2/1` during countdown and `REC | STOP: <KEY>` during capture. Tracks moved/resized target windows automatically and cleans up via `shutdown()` + `Drop`.
+  - **Exclusive Stop-Key Lock** (`src-tauri/src/core/trigger.rs`): while recording, ONLY the configured stop hotkey ends capture (all other hotkeys, module toggles, `Esc`, and backup `GetAsyncKeyState` panic polling are locked out).
+  - **Window-Scoped Capture & Background Replay** (`src-tauri/src/runtime.rs`, `src-tauri/src/core/engine.rs`, `src-tauri/src/platform/input.rs`): focuses the selected game window (never Cadence itself) after the 3-2-1-0 countdown, records only events belonging to that target HWND (filtering out clicks/moves over Cadence even before foreground focus updates), persists `captured_window_hwnd`/`captured_window_label`, and supports **Direct | Window** replay using `PostMessageW` for both mouse clicks and keyboard chords/taps without moving the physical cursor or affecting other apps.
+  - Added `SafetyPolicy::check_background_mouse_action` enforcement on `BackgroundWindow` `KeyUp` as well as `KeyDown`/`KeyTap`/`MouseClick`.
+- **Reliable Pointer-Event Drag-and-Drop**: replaced broken HTML5 drag-and-drop with `pointerdown`/`pointermove`/`pointerup` hit-testing on row grip handles, added `dragDropEnabled: false` in `tauri.conf.json`, and ensured full listener cleanup on unmount via `dragCleanupRef`.
+- **Titlebar Color Badges & Section Accent Bars**:
+  - Active **Pin (Always on top)** highlights in amber/yellow; active **Floating HUD** highlights in blue.
+  - Added a crisp 3px white vertical accent bar (`::before`) before every `.section-title`.
+
+### Changed
+- **Titlebar architectural alignment**: `CADENCE` brand + logo is centered inside an exact `192px` left column matching the Settings rail divider; navigation tabs (`Mouse`, `Keyboard`, `Macro`, `Settings`) sit cleanly to the right of the divider.
+- **Reorganized Macro layout**: moved the **Quick sequence** bar (`+ L-Click`, `+ R-Click`, `+ Delay`) cleanly inside the left timeline pane (no cross-divider bleed), aligned all 7 table columns identically, and widened cramped steppers so 4-digit coordinates like `2300 X` display cleanly without clipping.
+- **Typography & native control polish**: set `<html lang="en">`, enforced `font-family: inherit` across form controls/placeholders (`IBM Plex Sans` / `IBM Plex Mono`), centered labels across pills/buttons/segments, and eliminated all native HTML number spinners (`input[type="number"]` replaced by custom `type="text" inputMode="numeric"` plus global CSS spinner strip).
+
+### Fixed
+- Resolved all 6 `cargo clippy` warnings (`manual_range_patterns`, `manual_range_contains`, `unnecessary_sort_by`, and `unnecessary_lazy_evaluations`) — now `0` warnings under `-- -D warnings`.
+
+### Verification
+- Clippy: `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` -> 0 warnings, 0 errors.
+- Rust unit tests: 45 passed, 0 failed (`cargo test --manifest-path src-tauri/Cargo.toml`).
+- Frontend tests: 17 passed, 0 failed including zero-emoji, zero-native-controls (`select`, `checkbox`, `range`, `number`), Record sub-menu, Replay target toggle, colored badges, and pointer drag-and-drop reorder (`npm test`).
+- TypeScript check: 0 errors (`npm run typecheck`).
+- Release binary: `src-tauri/target/release/cadence.exe` (`4.15 MB` / `4,356,608` bytes), built cleanly in `56.67s` with 0 warnings.
+- Live smoke test: `PID 24856`, `HasExited: False`, `Responding: True`, Rust process `31.6 MB` Working Set (`8.5 MB` Private Memory), stopped cleanly.
+- Production npm audit: 0 vulnerabilities (`npm audit --omit=dev`).
+- Audits: Backend Security (fixed `KeyUp` bg guard) & Frontend Security (fixed `dragCleanupRef` unmount cleanup), Final Security/Privacy/Leak/Dependency Audit **PASS** (`windows 0.101.0` direct verified, 0 secrets/paths/emails/emojis/network calls), QA & Screenshot-Fixes Audit **11/11 PASS**.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

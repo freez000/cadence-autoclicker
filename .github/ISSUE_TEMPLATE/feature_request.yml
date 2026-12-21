@@ -1,0 +1,39 @@
+name: Feature request
+description: Suggest an improvement or new feature for Cadence.
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Mouse
+        - Keyboard
+        - Macro
+        - Settings / Profiles
+        - Floating HUD / Tray
+        - UI / UX
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What workflow or problem would this feature help with?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision this feature working.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Optional screenshots, examples, or references.
+    validations:
+      required: false

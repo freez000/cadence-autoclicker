@@ -1,0 +1,56 @@
+name: Bug report
+description: Report a bug or unexpected behavior in Cadence.
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Cadence version
+      placeholder: "0.4.3"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: Module / Tab
+      options:
+        - Mouse
+        - Keyboard
+        - Macro
+        - Settings
+        - Floating HUD / Tray
+        - Installer / Build
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Briefly describe what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Cadence
+        2. Go to ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true

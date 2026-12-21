@@ -8,7 +8,7 @@ Lightweight Windows desktop auto-clicker, keyboard clicker, and macro recorder b
 
 ## Download
 
-Prebuilt binaries are available on [GitHub Releases](https://github.com/freez000/Python-Mouse-and-Keyboard-Auto-Clickers/releases/latest) — no Rust or Node.js required.
+Prebuilt binaries are available on [GitHub Releases](https://github.com/freez000/cadence-autoclicker/releases/latest) — no Rust or Node.js required.
 
 - **Windows Installer (`Cadence_*_x64-setup.exe`)** — Standard NSIS installer with Start Menu shortcut and uninstaller.
 - **Portable (`Cadence_*_x64-portable.exe`)** — Single standalone `.exe`; run directly with no installation.
@@ -72,6 +72,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - **Sequences (`.cadseq`) & Profiles (`.cadprof`)** — Exported and imported through native Windows Explorer dialogs as compact, versioned UTF-8 JSON (`schema_version: 1`) with legacy `.json` import support.
 - **Safe by design** — Imports are capped at `4 MiB`, sanitized on load, and strip ephemeral window handles (`HWND`) on both export and import.
 - **100% offline** — No network requests, no analytics, no telemetry, and no external API keys. Settings are stored locally on your machine.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and report security issues privately via [SECURITY.md](SECURITY.md).
 
 ## Changelog
 

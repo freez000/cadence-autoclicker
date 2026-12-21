@@ -1,4 +1,4 @@
-use crate::models::{ClickKind, MacroStep, MouseButtonKind};
+use crate::models::{ClickKind, MacroStep, MouseButtonKind, MousePathPoint};
 
 use super::timing::vk_to_label;
 use super::trigger::RawInputEvent;
@@ -196,7 +196,8 @@ fn mod_flag_for_vk(vk: u16) -> Option<u8> {
 
 /// Cleans up freshly recorded macro steps:
 /// 1. Collapses `KeyDown(mod) + [Delay] + KeyTap(key) + [Delay] + KeyUp(mod)` chords into a single `KeyTap` with modifier flags.
-/// 2. Folds standalone `Delay` steps into the previous step's `delay_after_ms` so every row is compact and editable.
+/// 2. Folds standalone `Delay` steps into the previous step's `delay_after_ms`.
+/// 3. Groups consecutive `MouseMove` steps into a single `MousePath` block preserving exact per-point `dt_ms` and trailing `delay_after_ms`.
 pub fn compact_recorded_steps(raw: Vec<MacroStep>) -> Vec<MacroStep> {
     // Pass 1: collapse simple single-modifier chords (allows optional Delay nodes inside).
     let mut chorded: Vec<MacroStep> = Vec::with_capacity(raw.len());
@@ -246,14 +247,15 @@ pub fn compact_recorded_steps(raw: Vec<MacroStep>) -> Vec<MacroStep> {
     }
 
     // Pass 2: fold Delay steps into the preceding action's `delay_after_ms`.
-    let mut out: Vec<MacroStep> = Vec::with_capacity(chorded.len());
+    let mut delayed: Vec<MacroStep> = Vec::with_capacity(chorded.len());
     for step in chorded {
         if let MacroStep::Delay { ms, enabled, .. } = &step {
             if *enabled {
-                if let Some(last) = out.last_mut() {
+                if let Some(last) = delayed.last_mut() {
                     match last {
                         MacroStep::MouseClick { delay_after_ms, .. }
                         | MacroStep::MouseMove { delay_after_ms, .. }
+                        | MacroStep::MousePath { delay_after_ms, .. }
                         | MacroStep::KeyTap { delay_after_ms, .. }
                         | MacroStep::KeyDown { delay_after_ms, .. }
                         | MacroStep::KeyUp { delay_after_ms, .. } => {
@@ -268,7 +270,70 @@ pub fn compact_recorded_steps(raw: Vec<MacroStep>) -> Vec<MacroStep> {
                 }
             }
         }
-        out.push(step);
+        delayed.push(step);
+    }
+
+    // Pass 3: group runs of 2+ consecutive MouseMove steps into a single MousePath block.
+    let mut out: Vec<MacroStep> = Vec::with_capacity(delayed.len());
+    let mut m = 0usize;
+    while m < delayed.len() {
+        if let MacroStep::MouseMove {
+            id,
+            x,
+            y,
+            delay_after_ms,
+            enabled,
+        } = &delayed[m]
+        {
+            if *enabled {
+                let mut end = m + 1;
+                while end < delayed.len() {
+                    if let MacroStep::MouseMove { enabled: e2, .. } = &delayed[end] {
+                        if *e2 {
+                            end += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if end - m >= 2 {
+                    let mut points: Vec<MousePathPoint> = Vec::with_capacity(end - m);
+                    points.push(MousePathPoint {
+                        x: *x,
+                        y: *y,
+                        dt_ms: 0,
+                    });
+                    let mut prev_delay = *delay_after_ms;
+                    for item in &delayed[m + 1..end] {
+                        if let MacroStep::MouseMove {
+                            x: nx,
+                            y: ny,
+                            delay_after_ms: nd,
+                            ..
+                        } = item
+                        {
+                            points.push(MousePathPoint {
+                                x: *nx,
+                                y: *ny,
+                                dt_ms: prev_delay.min(60_000),
+                            });
+                            prev_delay = *nd;
+                        }
+                    }
+                    points.truncate(5_000);
+                    out.push(MacroStep::MousePath {
+                        id: id.clone(),
+                        points,
+                        delay_after_ms: prev_delay,
+                        enabled: true,
+                    });
+                    m = end;
+                    continue;
+                }
+            }
+        }
+        out.push(delayed[m].clone());
+        m += 1;
     }
     out
 }
@@ -455,5 +520,61 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].delay_after(), 120);
         assert_eq!(out[1].delay_after(), 0);
+    }
+
+    #[test]
+    fn compact_groups_consecutive_mouse_moves_into_single_mouse_path() {
+        let mv = |id: &str, x: i32, y: i32| MacroStep::MouseMove {
+            id: id.to_string(),
+            x,
+            y,
+            delay_after_ms: 0,
+            enabled: true,
+        };
+        let dl = |id: &str, ms: u64| MacroStep::Delay {
+            id: id.to_string(),
+            ms,
+            enabled: true,
+        };
+        let raw = vec![
+            mv("m1", 10, 10),
+            dl("d1", 22),
+            mv("m2", 30, 40),
+            dl("d2", 25),
+            mv("m3", 60, 80),
+            dl("d3", 30),
+            mv("m4", 100, 120),
+            dl("d4", 90),
+            MacroStep::MouseClick {
+                id: "c1".to_string(),
+                button: MouseButtonKind::Left,
+                click_kind: ClickKind::Single,
+                x: Some(100),
+                y: Some(120),
+                repeat: 1,
+                delay_after_ms: 0,
+                enabled: true,
+            },
+        ];
+        let out = compact_recorded_steps(raw);
+        assert_eq!(out.len(), 2);
+        match &out[0] {
+            MacroStep::MousePath {
+                points,
+                delay_after_ms,
+                enabled,
+                ..
+            } => {
+                assert!(*enabled);
+                assert_eq!(points.len(), 4);
+                assert_eq!(points[0], MousePathPoint { x: 10, y: 10, dt_ms: 0 });
+                assert_eq!(points[1], MousePathPoint { x: 30, y: 40, dt_ms: 22 });
+                assert_eq!(points[2], MousePathPoint { x: 60, y: 80, dt_ms: 25 });
+                assert_eq!(points[3], MousePathPoint { x: 100, y: 120, dt_ms: 30 });
+                assert_eq!(*delay_after_ms, 90);
+            }
+            other => panic!("expected MousePath, got {:?}", other),
+        }
+        assert!(matches!(out[1], MacroStep::MouseClick { .. }));
     }
 }

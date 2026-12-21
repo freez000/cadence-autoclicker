@@ -15,6 +15,14 @@ fn default_gap_ms() -> u64 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MousePathPoint {
+    pub x: i32,
+    pub y: i32,
+    #[serde(default)]
+    pub dt_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MacroStep {
     MouseClick {
@@ -34,6 +42,14 @@ pub enum MacroStep {
         id: String,
         x: i32,
         y: i32,
+        #[serde(default)]
+        delay_after_ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    MousePath {
+        id: String,
+        points: Vec<MousePathPoint>,
         #[serde(default)]
         delay_after_ms: u64,
         #[serde(default = "default_true")]
@@ -94,6 +110,7 @@ impl MacroStep {
         match self {
             MacroStep::MouseClick { id, .. }
             | MacroStep::MouseMove { id, .. }
+            | MacroStep::MousePath { id, .. }
             | MacroStep::KeyTap { id, .. }
             | MacroStep::KeyDown { id, .. }
             | MacroStep::KeyUp { id, .. }
@@ -105,6 +122,7 @@ impl MacroStep {
         match self {
             MacroStep::MouseClick { enabled, .. }
             | MacroStep::MouseMove { enabled, .. }
+            | MacroStep::MousePath { enabled, .. }
             | MacroStep::KeyTap { enabled, .. }
             | MacroStep::KeyDown { enabled, .. }
             | MacroStep::KeyUp { enabled, .. }
@@ -125,6 +143,7 @@ impl MacroStep {
         match self {
             MacroStep::MouseClick { delay_after_ms, .. }
             | MacroStep::MouseMove { delay_after_ms, .. }
+            | MacroStep::MousePath { delay_after_ms, .. }
             | MacroStep::KeyTap { delay_after_ms, .. }
             | MacroStep::KeyDown { delay_after_ms, .. }
             | MacroStep::KeyUp { delay_after_ms, .. } => *delay_after_ms,
@@ -140,6 +159,19 @@ impl MacroStep {
                 ..
             } => {
                 *repeat = (*repeat).clamp(1, 999);
+                *delay_after_ms = (*delay_after_ms).min(600_000);
+            }
+            MacroStep::MousePath {
+                points,
+                delay_after_ms,
+                ..
+            } => {
+                if points.len() > 5_000 {
+                    points.truncate(5_000);
+                }
+                for pt in points.iter_mut() {
+                    pt.dt_ms = pt.dt_ms.min(60_000);
+                }
                 *delay_after_ms = (*delay_after_ms).min(600_000);
             }
             MacroStep::MouseMove { delay_after_ms, .. }

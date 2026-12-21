@@ -7,21 +7,23 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{bounded, Sender};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    FrameRect, InvalidateRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-    FF_DONTCARE, FW_SEMIBOLD, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+    FrameRect, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, SelectObject, SetBkMode,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_SEMIBOLD, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetSystemMetrics, GetWindowRect, IsWindow, PeekMessageW, RegisterClassW,
+    GetSystemMetrics, GetWindowRect, IsIconic, IsWindow, PeekMessageW, RegisterClassW,
     SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage, HTTRANSPARENT,
     HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
-    WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const BORDER_THICKNESS: i32 = 4;
@@ -177,31 +179,38 @@ impl RecordingOverlay {
                             }
                             BorderCmd::ShowWindow { hwnd, label } => {
                                 set_pill_text(pill, label);
-                                let rect = window_rect_or_screen(hwnd);
-                                position_overlay(&strips, pill, rect);
-                                last_rect = rect;
+                                if let Some(rect) = exact_visible_window_rect(hwnd) {
+                                    position_overlay(&strips, pill, rect);
+                                    last_rect = rect;
+                                } else {
+                                    hide_all(&strips, pill);
+                                    last_rect = RECT::default();
+                                }
                                 active = ActiveTarget::Window(hwnd);
                                 last_refresh = Instant::now();
                             }
                         }
                     } else if let ActiveTarget::Window(hwnd) = active {
-                        if last_refresh.elapsed() >= Duration::from_millis(120) {
+                        if last_refresh.elapsed() >= Duration::from_millis(100) {
                             last_refresh = Instant::now();
                             let h = HWND(hwnd as usize as *mut c_void);
                             if h.0.is_null() || !IsWindow(Some(h)).as_bool() {
                                 active = ActiveTarget::None;
                                 hide_all(&strips, pill);
-                            } else {
-                                let mut r = RECT::default();
-                                if GetWindowRect(h, &mut r).is_ok()
-                                    && (r.left != last_rect.left
-                                        || r.top != last_rect.top
-                                        || r.right != last_rect.right
-                                        || r.bottom != last_rect.bottom)
+                            } else if let Some(r) = exact_visible_window_rect(hwnd) {
+                                if r.left != last_rect.left
+                                    || r.top != last_rect.top
+                                    || r.right != last_rect.right
+                                    || r.bottom != last_rect.bottom
                                 {
                                     position_overlay(&strips, pill, r);
                                     last_rect = r;
+                                } else {
+                                    reassert_topmost(&strips, pill);
                                 }
+                            } else {
+                                hide_all(&strips, pill);
+                                last_rect = RECT::default();
                             }
                         }
                     }
@@ -272,17 +281,54 @@ unsafe fn primary_screen_rect() -> RECT {
     }
 }
 
-unsafe fn window_rect_or_screen(hwnd: isize) -> RECT {
+/// Returns the exact visible outer bounds of `hwnd` using DWMWA_EXTENDED_FRAME_BOUNDS
+/// (stripping Windows 10/11's invisible 7px shadow frame), clamped to its monitor so
+/// maximized/borderless windows always keep all 4 blue strips visibly inside the screen.
+/// Returns `None` if the window is missing or minimized.
+unsafe fn exact_visible_window_rect(hwnd: isize) -> Option<RECT> {
     let h = HWND(hwnd as usize as *mut c_void);
+    if h.0.is_null() || !IsWindow(Some(h)).as_bool() || IsIconic(h).as_bool() {
+        return None;
+    }
     let mut r = RECT::default();
-    if !h.0.is_null() && IsWindow(Some(h)).as_bool() && GetWindowRect(h, &mut r).is_ok() {
-        let w = r.right - r.left;
-        let ht = r.bottom - r.top;
-        if w >= 40 && ht >= 40 {
-            return r;
+    let dwm_ok = DwmGetWindowAttribute(
+        h,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut r as *mut RECT as *mut c_void,
+        std::mem::size_of::<RECT>() as u32,
+    )
+    .is_ok();
+    if !dwm_ok && GetWindowRect(h, &mut r).is_err() {
+        return None;
+    }
+
+    let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    if !mon.0.is_null() {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let m = mi.rcMonitor;
+            r.left = r.left.max(m.left);
+            r.top = r.top.max(m.top);
+            r.right = r.right.min(m.right);
+            r.bottom = r.bottom.min(m.bottom);
         }
     }
-    primary_screen_rect()
+
+    if r.right - r.left < 40 || r.bottom - r.top < 40 {
+        return None;
+    }
+    Some(r)
+}
+
+unsafe fn reassert_topmost(strips: &[HWND; 4], pill: HWND) {
+    let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+    for &s in strips {
+        let _ = SetWindowPos(s, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
+    let _ = SetWindowPos(pill, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
 }
 
 unsafe fn set_pill_text(pill: HWND, text: String) {

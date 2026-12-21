@@ -8,7 +8,7 @@ use crossbeam_channel::bounded;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::core::engine::{
-    execute_keyboard_tick, execute_macro_step_with_ctx, execute_mouse_tick, MacroExecContext,
+    execute_keyboard_tick, execute_macro_step_with_stop, execute_mouse_tick, MacroExecContext,
     TickOutcome,
 };
 use crate::core::limits::LimitTracker;
@@ -914,6 +914,7 @@ impl CadenceRuntime {
                         .is_some_and(|info| SafetyPolicy::is_own_window(&info, &own));
                     if !is_own {
                         focus_window(h);
+                        thread::sleep(Duration::from_millis(40));
                     }
                 }
             }
@@ -1077,6 +1078,7 @@ impl CadenceRuntime {
             ModuleKind::Macro => {
                 self.counters.macro_running.store(false, Ordering::Release);
                 *self.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                let _ = self.app.emit("cadence:macro-step", Option::<usize>::None);
                 let worker = self.macro_worker.lock().unwrap_or_else(|p| p.into_inner()).take();
                 if let Some(w) = worker {
                     w.join();
@@ -1542,17 +1544,20 @@ impl CadenceRuntime {
                             continue;
                         }
                         *rt.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = Some(idx);
+                        // Unthrottled per-step event so EVERY executed row flashes green in real time.
+                        let _ = rt.app.emit("cadence:macro-step", Some(idx));
 
                         #[cfg(windows)]
                         let out = {
                             let sig_sleep = Arc::clone(&sig_clone);
+                            let sig_stop = Arc::clone(&sig_clone);
                             let jitter_on = script.jitter_enabled;
                             let jitter_ms = script.jitter_ms;
                             let exec_ctx = MacroExecContext {
                                 replay_target: script.replay_target,
                                 captured_hwnd: script.captured_window_hwnd,
                             };
-                            execute_macro_step_with_ctx(
+                            execute_macro_step_with_stop(
                                 step,
                                 script.speed_multiplier,
                                 exec_ctx,
@@ -1572,6 +1577,7 @@ impl CadenceRuntime {
                                         &sig_sleep,
                                     );
                                 },
+                                || *sig_stop.0.lock().unwrap_or_else(|p| p.into_inner()),
                             )
                         };
                         #[cfg(not(windows))]
@@ -1623,6 +1629,7 @@ impl CadenceRuntime {
                 }
 
                 *rt.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                let _ = rt.app.emit("cadence:macro-step", Option::<usize>::None);
                 rt.counters.macro_running.store(false, Ordering::Release);
                 rt.emit_telemetry(true);
             })
@@ -1822,6 +1829,7 @@ fn retag_step_id(step: &MacroStep, new_id: String) -> MacroStep {
     match &mut s {
         MacroStep::MouseClick { id, .. }
         | MacroStep::MouseMove { id, .. }
+        | MacroStep::MousePath { id, .. }
         | MacroStep::KeyTap { id, .. }
         | MacroStep::KeyDown { id, .. }
         | MacroStep::KeyUp { id, .. }

@@ -189,7 +189,32 @@ pub fn execute_macro_step_with_ctx(
     own: &OwnAppContext,
     injector: &dyn InputInjector,
     inspector: &dyn WindowInspector,
+    sleep_ms: impl FnMut(u64),
+) -> TickOutcome {
+    execute_macro_step_with_stop(
+        step,
+        speed_multiplier,
+        ctx,
+        target,
+        own,
+        injector,
+        inspector,
+        sleep_ms,
+        || false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_macro_step_with_stop(
+    step: &MacroStep,
+    speed_multiplier: f64,
+    ctx: MacroExecContext,
+    target: &TargetWindowConfig,
+    own: &OwnAppContext,
+    injector: &dyn InputInjector,
+    inspector: &dyn WindowInspector,
     mut sleep_ms: impl FnMut(u64),
+    mut should_stop: impl FnMut() -> bool,
 ) -> TickOutcome {
     if !step.is_enabled() {
         return TickOutcome::Executed;
@@ -231,6 +256,33 @@ pub fn execute_macro_step_with_ctx(
                 Ok(()) => TickOutcome::Executed,
                 Err(e) => map_input_err(e),
             }
+        }
+        MacroStep::MousePath { points, .. } => {
+            if is_bg {
+                return TickOutcome::Executed;
+            }
+            for pt in points {
+                if should_stop() {
+                    return TickOutcome::Executed;
+                }
+                if pt.dt_ms > 0 {
+                    sleep_ms(scale(pt.dt_ms));
+                    if should_stop() {
+                        return TickOutcome::Executed;
+                    }
+                }
+                let fg = inspector.foreground_window();
+                let fw = inspector.window_at_point(pt.x, pt.y);
+                if let Err(reason) =
+                    SafetyPolicy::check_mouse_action(fg.as_ref(), None, fw.as_ref(), target, own)
+                {
+                    return TickOutcome::GuardBlocked(reason);
+                }
+                if let Err(e) = injector.send_mouse_move(pt.x, pt.y) {
+                    return map_input_err(e);
+                }
+            }
+            TickOutcome::Executed
         }
         MacroStep::MouseClick {
             button,
@@ -1108,5 +1160,87 @@ mod tests {
             ),
             TickOutcome::GuardBlocked(GuardStatus::FixedPointOverGui)
         );
+    }
+
+    #[test]
+    fn macro_mouse_path_executes_ordered_moves_in_direct_and_skips_in_bg() {
+        let game = WindowInfo {
+            root_hwnd: 500,
+            root_pid: 900,
+            title: "Game".to_string(),
+            process_name: "game.exe".to_string(),
+            is_minimized: false,
+        };
+        let inj = MockInjector::default();
+        let insp = MockInspector {
+            fg: Some(game.clone()),
+            at_point: Some(game),
+        };
+        let own = OwnAppContext {
+            own_pid: 1,
+            own_hwnds: vec![10],
+            own_window_map: std::collections::HashMap::new(),
+        };
+        let path_step = MacroStep::MousePath {
+            id: "p1".to_string(),
+            points: vec![
+                crate::models::MousePathPoint {
+                    x: 10,
+                    y: 20,
+                    dt_ms: 0,
+                },
+                crate::models::MousePathPoint {
+                    x: 30,
+                    y: 40,
+                    dt_ms: 40,
+                },
+                crate::models::MousePathPoint {
+                    x: 50,
+                    y: 60,
+                    dt_ms: 60,
+                },
+            ],
+            delay_after_ms: 80,
+            enabled: true,
+        };
+
+        let mut sleeps = Vec::new();
+        assert_eq!(
+            execute_macro_step_with_ctx(
+                &path_step,
+                2.0,
+                MacroExecContext::default(),
+                &TargetWindowConfig::default(),
+                &own,
+                &inj,
+                &insp,
+                |ms| sleeps.push(ms)
+            ),
+            TickOutcome::Executed
+        );
+        assert_eq!(
+            *inj.events.lock().unwrap(),
+            vec!["move:10,20", "move:30,40", "move:50,60"]
+        );
+        assert_eq!(sleeps, vec![20, 30, 40]);
+
+        inj.events.lock().unwrap().clear();
+        assert_eq!(
+            execute_macro_step_with_ctx(
+                &path_step,
+                1.0,
+                MacroExecContext {
+                    replay_target: MacroReplayTarget::BackgroundWindow,
+                    captured_hwnd: Some(500),
+                },
+                &TargetWindowConfig::default(),
+                &own,
+                &inj,
+                &insp,
+                |_| {}
+            ),
+            TickOutcome::Executed
+        );
+        assert!(inj.events.lock().unwrap().is_empty());
     }
 }

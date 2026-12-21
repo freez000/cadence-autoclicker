@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::config::AppConfigStore;
+use super::macro_model::MacroRecordMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +46,10 @@ pub struct TelemetrySnapshot {
     pub keyboard_running: bool,
     pub macro_running: bool,
     pub macro_recording: bool,
+    #[serde(default)]
+    pub record_countdown_secs: Option<u32>,
+    #[serde(default)]
+    pub record_mode: Option<MacroRecordMode>,
     pub macro_step_index: Option<usize>,
     pub guard: GuardStatus,
     pub mouse_clicks: u64,
@@ -65,6 +70,8 @@ impl Default for TelemetrySnapshot {
             keyboard_running: false,
             macro_running: false,
             macro_recording: false,
+            record_countdown_secs: None,
+            record_mode: None,
             macro_step_index: None,
             guard: GuardStatus::Clear,
             mouse_clicks: 0,

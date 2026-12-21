@@ -60,6 +60,24 @@ pub trait InputInjector: Send + Sync {
     fn post_background_mouse_up(&self, _handle: BackgroundHoldHandle) -> Result<(), InputError> {
         Err(InputError::Failed)
     }
+
+    fn post_background_key_down(
+        &self,
+        _target_root_hwnd: isize,
+        _vk: u16,
+        _extended: bool,
+    ) -> Result<(), InputError> {
+        Err(InputError::Failed)
+    }
+
+    fn post_background_key_up(
+        &self,
+        _target_root_hwnd: isize,
+        _vk: u16,
+        _extended: bool,
+    ) -> Result<(), InputError> {
+        Err(InputError::Failed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13,11 +13,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ChildWindowFromPointEx, GetClassLongW, GetCursorPos, GetSystemMetrics, IsWindow,
     PostMessageW, RealChildWindowFromPoint, WindowFromPoint, CS_DBLCLKS, CWP_SKIPDISABLED,
     CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GCL_STYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP,
 };
 
-use crate::core::timing::{normalize_virtual_desktop, pack_client_lparam};
+use crate::core::timing::{normalize_virtual_desktop, pack_client_lparam, pack_key_lparam};
 use crate::core::traits::{BackgroundHoldHandle, InputError, InputInjector};
 use crate::models::MouseButtonKind;
 
@@ -298,5 +299,35 @@ impl InputInjector for Win32InputInjector {
         let lparam = pack_client_lparam(handle.client_x, handle.client_y);
         let (_, up_msg, _, _) = Self::bg_messages(handle.button);
         Self::post_msg(hwnd, up_msg, 0, lparam)
+    }
+
+    fn post_background_key_down(
+        &self,
+        target_root_hwnd: isize,
+        vk: u16,
+        extended: bool,
+    ) -> Result<(), InputError> {
+        let hwnd = HWND(target_root_hwnd as usize as *mut c_void);
+        if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            return Err(InputError::TargetNotFound);
+        }
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+        let lparam = pack_key_lparam(scan, extended, false);
+        Self::post_msg(hwnd, WM_KEYDOWN, vk as usize, lparam)
+    }
+
+    fn post_background_key_up(
+        &self,
+        target_root_hwnd: isize,
+        vk: u16,
+        extended: bool,
+    ) -> Result<(), InputError> {
+        let hwnd = HWND(target_root_hwnd as usize as *mut c_void);
+        if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            return Err(InputError::TargetNotFound);
+        }
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+        let lparam = pack_key_lparam(scan, extended, true);
+        Self::post_msg(hwnd, WM_KEYUP, vk as usize, lparam)
     }
 }

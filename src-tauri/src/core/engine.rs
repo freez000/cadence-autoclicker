@@ -1,6 +1,6 @@
 use crate::models::{
-    ClickKind, FixedClickMode, GuardStatus, KeyPressMode, KeyboardConfig, MacroStep,
-    MouseButtonKind, MouseConfig, PositionMode, TargetWindowConfig,
+    ClickKind, FixedClickMode, GuardStatus, KeyPressMode, KeyboardConfig, MacroReplayTarget,
+    MacroStep, MouseButtonKind, MouseConfig, PositionMode, TargetWindowConfig,
 };
 
 use super::safety::{OwnAppContext, SafetyPolicy};
@@ -153,9 +153,38 @@ pub fn execute_keyboard_tick(
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MacroExecContext {
+    pub replay_target: MacroReplayTarget,
+    pub captured_hwnd: Option<isize>,
+}
+
 pub fn execute_macro_step(
     step: &MacroStep,
     speed_multiplier: f64,
+    target: &TargetWindowConfig,
+    own: &OwnAppContext,
+    injector: &dyn InputInjector,
+    inspector: &dyn WindowInspector,
+    sleep_ms: impl FnMut(u64),
+) -> TickOutcome {
+    execute_macro_step_with_ctx(
+        step,
+        speed_multiplier,
+        MacroExecContext::default(),
+        target,
+        own,
+        injector,
+        inspector,
+        sleep_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_macro_step_with_ctx(
+    step: &MacroStep,
+    speed_multiplier: f64,
+    ctx: MacroExecContext,
     target: &TargetWindowConfig,
     own: &OwnAppContext,
     injector: &dyn InputInjector,
@@ -173,6 +202,13 @@ pub fn execute_macro_step(
     };
 
     let scale = |ms: u64| -> u64 { ((ms as f64) / speed).round().max(1.0) as u64 };
+    let is_bg = ctx.replay_target == MacroReplayTarget::BackgroundWindow;
+    let bg_hwnd = if is_bg {
+        ctx.captured_hwnd
+            .or(if target.enabled { target.hwnd } else { None })
+    } else {
+        None
+    };
 
     let outcome = match step {
         MacroStep::Delay { ms, .. } => {
@@ -180,6 +216,10 @@ pub fn execute_macro_step(
             TickOutcome::Executed
         }
         MacroStep::MouseMove { x, y, .. } => {
+            if is_bg {
+                // Do not move the physical cursor in BackgroundWindow replay mode.
+                return TickOutcome::Executed;
+            }
             let fg = inspector.foreground_window();
             let fw = inspector.window_at_point(*x, *y);
             if let Err(reason) =
@@ -200,40 +240,85 @@ pub fn execute_macro_step(
             repeat,
             ..
         } => {
-            let fg = inspector.foreground_window();
-            let (cw, fw) = match (x, y) {
-                (Some(px), Some(py)) => (None, inspector.window_at_point(*px, *py)),
-                _ => (
-                    inspector
-                        .cursor_position()
-                        .and_then(|(cx, cy)| inspector.window_at_point(cx, cy)),
-                    None,
-                ),
-            };
-            if let Err(reason) =
-                SafetyPolicy::check_mouse_action(fg.as_ref(), cw.as_ref(), fw.as_ref(), target, own)
-            {
-                return TickOutcome::GuardBlocked(reason);
-            }
-            if let (Some(px), Some(py)) = (x, y) {
-                if let Err(e) = injector.send_mouse_move(*px, *py) {
-                    return map_input_err(e);
+            if is_bg {
+                let (px, py) = match (x, y) {
+                    (Some(px), Some(py)) => (*px, *py),
+                    _ => match inspector.cursor_position() {
+                        Some(pt) => pt,
+                        None => return TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost),
+                    },
+                };
+                let dest = bg_hwnd
+                    .and_then(|h| inspector.window_info(h))
+                    .or_else(|| inspector.window_at_point(px, py));
+                if let Err(reason) = SafetyPolicy::check_background_mouse_action(
+                    dest.as_ref(),
+                    &TargetWindowConfig::default(),
+                    own,
+                ) {
+                    return TickOutcome::GuardBlocked(reason);
                 }
-            }
-            let reps = (*repeat).clamp(1, 999);
-            let mut last = Ok(());
-            for r in 0..reps {
-                last = send_click(injector, *button, *click_kind, &mut sleep_ms);
-                if last.is_err() {
-                    break;
+                let reps = (*repeat).clamp(1, 999);
+                let mut last = Ok(());
+                for r in 0..reps {
+                    last = injector.post_background_mouse_click(
+                        bg_hwnd,
+                        px,
+                        py,
+                        *button,
+                        *click_kind == ClickKind::Double,
+                    );
+                    if last.is_err() {
+                        break;
+                    }
+                    if r + 1 < reps {
+                        sleep_ms(scale(35));
+                    }
                 }
-                if r + 1 < reps {
-                    sleep_ms(scale(35));
+                match last {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
                 }
-            }
-            match last {
-                Ok(()) => TickOutcome::Executed,
-                Err(e) => map_input_err(e),
+            } else {
+                let fg = inspector.foreground_window();
+                let (cw, fw) = match (x, y) {
+                    (Some(px), Some(py)) => (None, inspector.window_at_point(*px, *py)),
+                    _ => (
+                        inspector
+                            .cursor_position()
+                            .and_then(|(cx, cy)| inspector.window_at_point(cx, cy)),
+                        None,
+                    ),
+                };
+                if let Err(reason) = SafetyPolicy::check_mouse_action(
+                    fg.as_ref(),
+                    cw.as_ref(),
+                    fw.as_ref(),
+                    target,
+                    own,
+                ) {
+                    return TickOutcome::GuardBlocked(reason);
+                }
+                if let (Some(px), Some(py)) = (x, y) {
+                    if let Err(e) = injector.send_mouse_move(*px, *py) {
+                        return map_input_err(e);
+                    }
+                }
+                let reps = (*repeat).clamp(1, 999);
+                let mut last = Ok(());
+                for r in 0..reps {
+                    last = send_click(injector, *button, *click_kind, &mut sleep_ms);
+                    if last.is_err() {
+                        break;
+                    }
+                    if r + 1 < reps {
+                        sleep_ms(scale(35));
+                    }
+                }
+                match last {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
+                }
             }
         }
         MacroStep::KeyTap {
@@ -246,75 +331,175 @@ pub fn execute_macro_step(
             repeat,
             ..
         } => {
-            let fg = inspector.foreground_window();
-            if let Err(reason) = SafetyPolicy::check_keyboard_action(fg.as_ref(), target, own) {
-                return TickOutcome::GuardBlocked(reason);
-            }
-            let reps = (*repeat).clamp(1, 999);
-            let mut mods_down: Vec<u16> = Vec::with_capacity(3);
-            if *ctrl {
-                if let Err(e) = injector.send_key_down(0x11, false) {
-                    return map_input_err(e);
+            if is_bg {
+                let Some(hwnd) = bg_hwnd else {
+                    return TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost);
+                };
+                let dest = inspector.window_info(hwnd);
+                if let Err(reason) = SafetyPolicy::check_background_mouse_action(
+                    dest.as_ref(),
+                    &TargetWindowConfig::default(),
+                    own,
+                ) {
+                    return TickOutcome::GuardBlocked(reason);
                 }
-                mods_down.push(0x11);
-            }
-            if *alt {
-                if let Err(e) = injector.send_key_down(0x12, false) {
-                    for m in mods_down.iter().rev() {
-                        let _ = injector.send_key_up(*m, false);
+                let reps = (*repeat).clamp(1, 999);
+                let mut mods_down: Vec<u16> = Vec::with_capacity(3);
+                if *ctrl {
+                    if let Err(e) = injector.post_background_key_down(hwnd, 0x11, false) {
+                        return map_input_err(e);
                     }
-                    return map_input_err(e);
+                    mods_down.push(0x11);
                 }
-                mods_down.push(0x12);
-            }
-            if *shift {
-                if let Err(e) = injector.send_key_down(0x10, false) {
-                    for m in mods_down.iter().rev() {
-                        let _ = injector.send_key_up(*m, false);
+                if *alt {
+                    if let Err(e) = injector.post_background_key_down(hwnd, 0x12, false) {
+                        for m in mods_down.iter().rev() {
+                            let _ = injector.post_background_key_up(hwnd, *m, false);
+                        }
+                        return map_input_err(e);
                     }
-                    return map_input_err(e);
+                    mods_down.push(0x12);
                 }
-                mods_down.push(0x10);
-            }
+                if *shift {
+                    if let Err(e) = injector.post_background_key_down(hwnd, 0x10, false) {
+                        for m in mods_down.iter().rev() {
+                            let _ = injector.post_background_key_up(hwnd, *m, false);
+                        }
+                        return map_input_err(e);
+                    }
+                    mods_down.push(0x10);
+                }
+                let mut res = Ok(());
+                for r in 0..reps {
+                    if let Err(e) = injector.post_background_key_down(hwnd, *vk, *extended) {
+                        res = Err(e);
+                        break;
+                    }
+                    sleep_ms(scale(*dwell_ms));
+                    if let Err(e) = injector.post_background_key_up(hwnd, *vk, *extended) {
+                        res = Err(e);
+                        break;
+                    }
+                    if r + 1 < reps {
+                        sleep_ms(scale(35));
+                    }
+                }
+                for m in mods_down.iter().rev() {
+                    let _ = injector.post_background_key_up(hwnd, *m, false);
+                }
+                match res {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
+                }
+            } else {
+                let fg = inspector.foreground_window();
+                if let Err(reason) = SafetyPolicy::check_keyboard_action(fg.as_ref(), target, own) {
+                    return TickOutcome::GuardBlocked(reason);
+                }
+                let reps = (*repeat).clamp(1, 999);
+                let mut mods_down: Vec<u16> = Vec::with_capacity(3);
+                if *ctrl {
+                    if let Err(e) = injector.send_key_down(0x11, false) {
+                        return map_input_err(e);
+                    }
+                    mods_down.push(0x11);
+                }
+                if *alt {
+                    if let Err(e) = injector.send_key_down(0x12, false) {
+                        for m in mods_down.iter().rev() {
+                            let _ = injector.send_key_up(*m, false);
+                        }
+                        return map_input_err(e);
+                    }
+                    mods_down.push(0x12);
+                }
+                if *shift {
+                    if let Err(e) = injector.send_key_down(0x10, false) {
+                        for m in mods_down.iter().rev() {
+                            let _ = injector.send_key_up(*m, false);
+                        }
+                        return map_input_err(e);
+                    }
+                    mods_down.push(0x10);
+                }
 
-            let mut res = Ok(());
-            for r in 0..reps {
-                if let Err(e) = injector.send_key_down(*vk, *extended) {
-                    res = Err(e);
-                    break;
+                let mut res = Ok(());
+                for r in 0..reps {
+                    if let Err(e) = injector.send_key_down(*vk, *extended) {
+                        res = Err(e);
+                        break;
+                    }
+                    sleep_ms(scale(*dwell_ms));
+                    if let Err(e) = injector.send_key_up(*vk, *extended) {
+                        res = Err(e);
+                        break;
+                    }
+                    if r + 1 < reps {
+                        sleep_ms(scale(35));
+                    }
                 }
-                sleep_ms(scale(*dwell_ms));
-                if let Err(e) = injector.send_key_up(*vk, *extended) {
-                    res = Err(e);
-                    break;
-                }
-                if r + 1 < reps {
-                    sleep_ms(scale(35));
-                }
-            }
 
-            for m in mods_down.iter().rev() {
-                let _ = injector.send_key_up(*m, false);
-            }
-            match res {
-                Ok(()) => TickOutcome::Executed,
-                Err(e) => map_input_err(e),
+                for m in mods_down.iter().rev() {
+                    let _ = injector.send_key_up(*m, false);
+                }
+                match res {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
+                }
             }
         }
         MacroStep::KeyDown { vk, extended, .. } => {
-            let fg = inspector.foreground_window();
-            if let Err(reason) = SafetyPolicy::check_keyboard_action(fg.as_ref(), target, own) {
-                return TickOutcome::GuardBlocked(reason);
-            }
-            match injector.send_key_down(*vk, *extended) {
-                Ok(()) => TickOutcome::Executed,
-                Err(e) => map_input_err(e),
+            if is_bg {
+                let Some(hwnd) = bg_hwnd else {
+                    return TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost);
+                };
+                let dest = inspector.window_info(hwnd);
+                if let Err(reason) = SafetyPolicy::check_background_mouse_action(
+                    dest.as_ref(),
+                    &TargetWindowConfig::default(),
+                    own,
+                ) {
+                    return TickOutcome::GuardBlocked(reason);
+                }
+                match injector.post_background_key_down(hwnd, *vk, *extended) {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
+                }
+            } else {
+                let fg = inspector.foreground_window();
+                if let Err(reason) = SafetyPolicy::check_keyboard_action(fg.as_ref(), target, own) {
+                    return TickOutcome::GuardBlocked(reason);
+                }
+                match injector.send_key_down(*vk, *extended) {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
+                }
             }
         }
-        MacroStep::KeyUp { vk, extended, .. } => match injector.send_key_up(*vk, *extended) {
-            Ok(()) => TickOutcome::Executed,
-            Err(e) => map_input_err(e),
-        },
+        MacroStep::KeyUp { vk, extended, .. } => {
+            if is_bg {
+                let Some(hwnd) = bg_hwnd else {
+                    return TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost);
+                };
+                let dest = inspector.window_info(hwnd);
+                if let Err(reason) = SafetyPolicy::check_background_mouse_action(
+                    dest.as_ref(),
+                    &TargetWindowConfig::default(),
+                    own,
+                ) {
+                    return TickOutcome::GuardBlocked(reason);
+                }
+                match injector.post_background_key_up(hwnd, *vk, *extended) {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
+                }
+            } else {
+                match injector.send_key_up(*vk, *extended) {
+                    Ok(()) => TickOutcome::Executed,
+                    Err(e) => map_input_err(e),
+                }
+            }
+        }
     };
 
     if outcome == TickOutcome::Executed {
@@ -455,6 +640,30 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("bgup:{:?}", handle.button));
+            Ok(())
+        }
+        fn post_background_key_down(
+            &self,
+            hwnd: isize,
+            vk: u16,
+            _extended: bool,
+        ) -> Result<(), InputError> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("bgkdown:{}:{}", hwnd, vk));
+            Ok(())
+        }
+        fn post_background_key_up(
+            &self,
+            hwnd: isize,
+            vk: u16,
+            _extended: bool,
+        ) -> Result<(), InputError> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("bgkup:{}:{}", hwnd, vk));
             Ok(())
         }
     }
@@ -782,5 +991,122 @@ mod tests {
             ]
         );
         assert_eq!(sleeps, vec![20, 35, 20, 35, 20, 90]);
+    }
+
+    #[test]
+    fn macro_background_window_replay_posts_keys_clicks_and_blocks_own_gui() {
+        let game = WindowInfo {
+            root_hwnd: 500,
+            root_pid: 900,
+            title: "Game".to_string(),
+            process_name: "game.exe".to_string(),
+            is_minimized: false,
+        };
+        let own_win = WindowInfo {
+            root_hwnd: 10,
+            root_pid: 1,
+            title: "Cadence".to_string(),
+            process_name: "cadence.exe".to_string(),
+            is_minimized: false,
+        };
+        let inj = MockInjector::default();
+        let insp = MockInspector {
+            fg: Some(own_win.clone()),
+            at_point: Some(game),
+        };
+        let own = OwnAppContext {
+            own_pid: 1,
+            own_hwnds: vec![10],
+            own_window_map: std::collections::HashMap::new(),
+        };
+        let ctx = MacroExecContext {
+            replay_target: MacroReplayTarget::BackgroundWindow,
+            captured_hwnd: Some(500),
+        };
+
+        let key = MacroStep::KeyTap {
+            id: "k1".to_string(),
+            vk: 0x45,
+            label: "E".to_string(),
+            dwell_ms: 20,
+            extended: false,
+            ctrl: true,
+            alt: false,
+            shift: false,
+            repeat: 2,
+            delay_after_ms: 0,
+            enabled: true,
+        };
+        assert_eq!(
+            execute_macro_step_with_ctx(
+                &key,
+                1.0,
+                ctx,
+                &TargetWindowConfig::default(),
+                &own,
+                &inj,
+                &insp,
+                |_| {}
+            ),
+            TickOutcome::Executed
+        );
+        let click = MacroStep::MouseClick {
+            id: "c1".to_string(),
+            button: MouseButtonKind::Left,
+            click_kind: ClickKind::Single,
+            x: Some(300),
+            y: Some(400),
+            repeat: 1,
+            delay_after_ms: 0,
+            enabled: true,
+        };
+        assert_eq!(
+            execute_macro_step_with_ctx(
+                &click,
+                1.0,
+                ctx,
+                &TargetWindowConfig::default(),
+                &own,
+                &inj,
+                &insp,
+                |_| {}
+            ),
+            TickOutcome::Executed
+        );
+        assert_eq!(
+            *inj.events.lock().unwrap(),
+            vec![
+                "bgkdown:500:17",
+                "bgkdown:500:69",
+                "bgkup:500:69",
+                "bgkdown:500:69",
+                "bgkup:500:69",
+                "bgkup:500:17",
+                "bg:300,400:Left:false"
+            ]
+        );
+
+        // Must block if destination resolves to Cadence itself.
+        let own_insp = MockInspector {
+            fg: Some(own_win.clone()),
+            at_point: Some(own_win),
+        };
+        let blocked_ctx = MacroExecContext {
+            replay_target: MacroReplayTarget::BackgroundWindow,
+            captured_hwnd: Some(10),
+        };
+        assert_eq!(
+            execute_macro_step_with_ctx(
+                &click,
+                1.0,
+                blocked_ctx,
+                &TargetWindowConfig::default(),
+                &own,
+                &inj,
+                &own_insp,
+                |_| {}
+            ),
+            TickOutcome::GuardBlocked(GuardStatus::FixedPointOverGui)
+        );
     }
 }

@@ -5,8 +5,8 @@ use tauri::{Emitter, Manager, State};
 use crate::core::storage::ProfileStorage;
 use crate::core::traits::WindowInspector;
 use crate::models::{
-    AppConfigStore, CaptureRequest, FullAppState, HudConfig, HudCorner, MacroStep, ModuleKind,
-    TelemetrySnapshot, WindowEntry,
+    AppConfigStore, CaptureRequest, FullAppState, HudConfig, HudCorner, MacroRecordSessionOptions,
+    MacroStep, ModuleKind, TelemetrySnapshot, WindowEntry,
 };
 use crate::runtime::CadenceRuntime;
 
@@ -84,7 +84,22 @@ pub fn cancel_capture(rt: State<'_, Arc<CadenceRuntime>>) {
 
 #[tauri::command]
 pub fn start_macro_recording(rt: State<'_, Arc<CadenceRuntime>>) {
-    rt.start_macro_recording();
+    let rt_arc = Arc::clone(rt.inner());
+    rt_arc.start_macro_recording();
+}
+
+#[tauri::command]
+pub fn start_macro_recording_session(
+    options: MacroRecordSessionOptions,
+    rt: State<'_, Arc<CadenceRuntime>>,
+) {
+    let rt_arc = Arc::clone(rt.inner());
+    rt_arc.start_macro_recording_session(options);
+}
+
+#[tauri::command]
+pub fn cancel_macro_countdown(rt: State<'_, Arc<CadenceRuntime>>) {
+    rt.cancel_macro_countdown();
 }
 
 #[tauri::command]

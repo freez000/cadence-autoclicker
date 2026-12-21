@@ -85,6 +85,19 @@ pub fn pack_client_lparam(cx: i32, cy: i32) -> isize {
     ((y << 16) | x) as isize
 }
 
+/// Builds a Win32 `WM_KEYDOWN` / `WM_KEYUP` `LPARAM` from scan code, extended flag, and key-up flag.
+pub fn pack_key_lparam(scan: u16, extended: bool, key_up: bool) -> isize {
+    let mut lp: u32 = 1; // repeat count = 1
+    lp |= (scan as u32 & 0xFF) << 16;
+    if extended {
+        lp |= 1 << 24;
+    }
+    if key_up {
+        lp |= (1 << 30) | (1 << 31);
+    }
+    lp as isize
+}
+
 /// Returns true for Windows extended virtual keys that require `KEYEVENTF_EXTENDEDKEY`.
 pub fn is_extended_vk(vk: u16) -> bool {
     matches!(
@@ -234,5 +247,19 @@ mod tests {
         let clamped = pack_client_lparam(100_000, -100_000) as u32;
         assert_eq!((clamped & 0xFFFF) as u16 as i16, i16::MAX);
         assert_eq!((clamped >> 16) as u16 as i16, i16::MIN);
+    }
+
+    #[test]
+    fn pack_key_lparam_sets_scan_extended_and_up_bits() {
+        let down = pack_key_lparam(0x12, false, false) as u32;
+        assert_eq!(down & 0xFFFF, 1);
+        assert_eq!((down >> 16) & 0xFF, 0x12);
+        assert_eq!((down >> 24) & 1, 0);
+        assert_eq!((down >> 30) & 3, 0);
+
+        let up_ext = pack_key_lparam(0x4B, true, true) as u32;
+        assert_eq!((up_ext >> 16) & 0xFF, 0x4B);
+        assert_eq!((up_ext >> 24) & 1, 1);
+        assert_eq!((up_ext >> 30) & 3, 3);
     }
 }

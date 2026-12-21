@@ -5,6 +5,8 @@ pub mod hud_win32;
 #[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
+pub mod rec_border_win32;
+#[cfg(windows)]
 pub mod reticle_win32;
 #[cfg(windows)]
 pub mod timer;

@@ -58,6 +58,7 @@ pub struct TriggerBindings {
     pub macro_play_hotkey: Option<HotkeyBinding>,
     pub macro_record_hotkey: Option<HotkeyBinding>,
     pub macro_mode: TriggerMode,
+    pub macro_allow_self_focus: bool,
     pub panic_hotkey: Option<HotkeyBinding>,
 }
 
@@ -72,6 +73,7 @@ impl Default for TriggerBindings {
             macro_play_hotkey: Some(HotkeyBinding::key(0x77, "F8")),
             macro_record_hotkey: Some(HotkeyBinding::key(0x78, "F9")),
             macro_mode: TriggerMode::Toggle,
+            macro_allow_self_focus: false,
             panic_hotkey: Some(HotkeyBinding::key(0x7B, "F12")),
         }
     }
@@ -174,7 +176,25 @@ impl TriggerStateMachine {
                     CaptureRequest::None => {}
                 }
 
-                // 2. Panic Stop ALWAYS wins, even if stuck in pressed_keys, extra modifiers held, or GUI focused.
+                // 2. Exclusive stop-key lock while recording a macro:
+                // ONLY the selected macro_record_hotkey can end recording (no other hotkey/panic triggers).
+                if running.macro_rec {
+                    if let Some(ref rec) = bindings.macro_record_hotkey {
+                        let no_mods = !rec.ctrl && !rec.alt && !rec.shift;
+                        let matched = if no_mods {
+                            !rec.is_mouse && rec.vk == *vk
+                        } else {
+                            rec.matches_event(*vk, *ctrl, *alt, *shift, false)
+                        };
+                        if matched {
+                            self.pressed_keys.insert(*vk);
+                            return TriggerAction::StopRecording;
+                        }
+                    }
+                    return TriggerAction::None;
+                }
+
+                // 3. Panic Stop ALWAYS wins when not recording, even if stuck or GUI focused.
                 if let Some(ref panic) = bindings.panic_hotkey {
                     let no_mods = !panic.ctrl && !panic.alt && !panic.shift;
                     let matched = if no_mods {
@@ -193,14 +213,10 @@ impl TriggerStateMachine {
                     return TriggerAction::None;
                 }
 
-                // 4. Macro record hotkey
+                // 4. Macro record hotkey (starts recording; StopRecording is handled above under lock)
                 if let Some(ref rec) = bindings.macro_record_hotkey {
                     if rec.matches_event(*vk, *ctrl, *alt, *shift, false) {
-                        return if running.macro_rec {
-                            TriggerAction::StopRecording
-                        } else {
-                            TriggerAction::StartRecording
-                        };
+                        return TriggerAction::StartRecording;
                     }
                 }
 
@@ -242,7 +258,7 @@ impl TriggerStateMachine {
                         *alt,
                         *shift,
                         false,
-                        own_app_focused,
+                        own_app_focused && !bindings.macro_allow_self_focus,
                     )
                 })
                 .unwrap_or(TriggerAction::None)
@@ -288,7 +304,7 @@ impl TriggerStateMachine {
                 }
                 if let CaptureRequest::Hotkey { .. } = self.capture {
                     // Allow binding side mouse buttons (M4/M5) and middle mouse button.
-                    if matches!(*button_vk, 0x04 | 0x05 | 0x06) {
+                    if matches!(*button_vk, 0x04..=0x06) {
                         self.capture = CaptureRequest::None;
                         return TriggerAction::CapturedBinding(HotkeyBinding {
                             vk: *button_vk,
@@ -298,6 +314,17 @@ impl TriggerStateMachine {
                             shift: false,
                             is_mouse: true,
                         });
+                    }
+                    return TriggerAction::None;
+                }
+
+                // Exclusive stop-key lock while recording a macro:
+                // Only match macro_record_hotkey if it is a mouse binding.
+                if running.macro_rec {
+                    if let Some(ref rec) = bindings.macro_record_hotkey {
+                        if rec.is_mouse && rec.vk == *button_vk {
+                            return TriggerAction::StopRecording;
+                        }
                     }
                     return TriggerAction::None;
                 }
@@ -343,7 +370,7 @@ impl TriggerStateMachine {
                         false,
                         false,
                         true,
-                        own_app_focused,
+                        own_app_focused && !bindings.macro_allow_self_focus,
                     )
                 })
                 .unwrap_or(TriggerAction::None)
@@ -731,6 +758,31 @@ mod tests {
         assert_eq!(
             sm.process_event(&kd(0x76), &bindings, &idle, true),
             TriggerAction::BlockedSelfFocus
+        );
+    }
+
+    #[test]
+    fn recording_locks_out_all_hotkeys_except_record_stop_key() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let rec = ModuleRunningFlags {
+            macro_rec: true,
+            ..Default::default()
+        };
+
+        for vk in [0x75u16, 0x76, 0x77, 0x7B, 0x1B, 0x45] {
+            assert_eq!(
+                sm.process_event(&kd(vk), &bindings, &rec, false),
+                TriggerAction::None,
+                "vk 0x{:02X} must not stop recording",
+                vk
+            );
+            sm.process_event(&ku(vk), &bindings, &rec, false);
+        }
+
+        assert_eq!(
+            sm.process_event(&kd(0x78), &bindings, &rec, false),
+            TriggerAction::StopRecording
         );
     }
 }

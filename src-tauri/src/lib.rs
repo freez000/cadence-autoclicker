@@ -169,6 +169,8 @@ pub fn run() {
             commands::start_capture,
             commands::cancel_capture,
             commands::start_macro_recording,
+            commands::start_macro_recording_session,
+            commands::cancel_macro_countdown,
             commands::stop_macro_recording,
             commands::list_open_windows,
             commands::apply_hud_settings,

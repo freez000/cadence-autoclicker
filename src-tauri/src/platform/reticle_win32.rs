@@ -294,10 +294,10 @@ fn render_monochrome_reticle(pixels: &mut [u32], size: i32) {
             let black_ring = clamp01(1.0 - (ring_dist - 1.5).max(0.0)) * 0.82;
 
             // 2. Crosshair arms (gap near center r in 4..20)
-            let on_arm_h = ay <= 0.6 && ax >= 5.0 && ax <= 20.0;
-            let on_arm_v = ax <= 0.6 && ay >= 5.0 && ay <= 20.0;
-            let on_arm_h_bg = ay <= 1.6 && ax >= 4.0 && ax <= 21.0;
-            let on_arm_v_bg = ax <= 1.6 && ay >= 4.0 && ay <= 21.0;
+            let on_arm_h = ay <= 0.6 && (5.0..=20.0).contains(&ax);
+            let on_arm_v = ax <= 0.6 && (5.0..=20.0).contains(&ay);
+            let on_arm_h_bg = ay <= 1.6 && (4.0..=21.0).contains(&ax);
+            let on_arm_v_bg = ax <= 1.6 && (4.0..=21.0).contains(&ay);
             let white_cross = if on_arm_h || on_arm_v { 1.0 } else { 0.0 };
             let black_cross = if on_arm_h_bg || on_arm_v_bg { 0.82 } else { 0.0 };
 

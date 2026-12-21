@@ -172,6 +172,35 @@ pub enum MacroRepeatMode {
     Loop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MacroReplayTarget {
+    #[default]
+    Direct,
+    BackgroundWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MacroRecordMode {
+    #[default]
+    Live,
+    Window,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacroRecordSessionOptions {
+    #[serde(default)]
+    pub mode: MacroRecordMode,
+    pub target_hwnd: Option<isize>,
+    pub target_label: Option<String>,
+    #[serde(default)]
+    pub countdown_secs: u32,
+    pub record_delays: bool,
+    pub record_mouse_moves: bool,
+    pub append: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MacroScript {
     pub id: String,
@@ -185,6 +214,12 @@ pub struct MacroScript {
     pub jitter_ms: u64,
     #[serde(default = "default_gap_ms")]
     pub default_gap_ms: u64,
+    #[serde(default)]
+    pub replay_target: MacroReplayTarget,
+    #[serde(default)]
+    pub captured_window_hwnd: Option<isize>,
+    #[serde(default)]
+    pub captured_window_label: Option<String>,
 }
 
 impl MacroScript {
@@ -198,6 +233,9 @@ impl MacroScript {
             jitter_enabled: false,
             jitter_ms: 0,
             default_gap_ms: default_gap_ms(),
+            replay_target: MacroReplayTarget::Direct,
+            captured_window_hwnd: None,
+            captured_window_label: None,
         }
     }
 

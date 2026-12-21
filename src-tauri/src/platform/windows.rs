@@ -8,8 +8,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WindowFromPoint, GA_ROOT, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE,
+    SW_RESTORE, WS_EX_TOOLWINDOW,
 };
 
 use crate::core::traits::{WindowInfo, WindowInspector};
@@ -223,8 +224,7 @@ impl WindowInspector for Win32WindowInspector {
         unsafe {
             let _ = EnumWindows(Some(enum_windows_cb), LPARAM(&mut ctx as *mut EnumCtx as isize));
         }
-        ctx.out
-            .sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        ctx.out.sort_by_key(|a| a.title.to_lowercase());
         ctx.out
     }
 
@@ -234,5 +234,22 @@ impl WindowInspector for Win32WindowInspector {
             return false;
         }
         unsafe { IsIconic(h).as_bool() }
+    }
+}
+
+/// Restores (if minimized) and brings the target top-level window to the foreground.
+pub fn focus_window(hwnd: isize) {
+    let h = HWND(hwnd as usize as *mut c_void);
+    if h.0.is_null() {
+        return;
+    }
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return;
+        }
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
     }
 }

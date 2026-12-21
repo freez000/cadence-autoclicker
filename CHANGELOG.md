@@ -4,6 +4,39 @@ All notable changes to Cadence are documented in this file.
 
 The format follows Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.4.2] - 2026-12-20
+
+### Added
+- **Proprietary `.cadseq` / `.cadprof` File Format & Native Windows Explorer Dialogs** (`src-tauri/src/platform/file_dialog_win32.rs`, `src-tauri/src/core/storage.rs`, `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs`, `src-tauri/Cargo.toml`):
+  - Added versioned compact UTF-8 JSON envelopes (`cadence-sequence` / `cadence-profile`, `schema_version: 1`) with legacy bare `.json` import fallback, 4 MiB TOCTOU-safe bounded reads (`file.metadata()` after open + `File::take`), atomic writes, strict format/version checks, duplicate/empty step ID regeneration, and ephemeral Win32 `HWND` stripping on both export and import.
+  - Added native Vista+/Win10/Win11 Explorer dialogs via `IFileOpenDialog` / `IFileSaveDialog` on a dedicated short-lived STA COM thread (`ComStaGuard` + `CoTaskMemPwstr` RAII drop order, `SetClientGuid` per category, filename sanitization against illegal chars & reserved device names, `DialogOpenGuard` concurrency lock, and basename-only return).
+  - Zero new Cargo crates: added only 4 `windows 0.101.0` feature flags (`Win32_System_Com`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_HiDpi`).
+- **Expandable & Decomposable Macro Blocks** (`src-tauri/src/models/macro_model.rs`, `src-tauri/src/core/engine.rs`, `src-tauri/src/runtime.rs`, `src/components/MacroTab.tsx`):
+  - Added `MacroStep::Group` with bounded sanitization (flattened nesting depth, `MAX_MACRO_STEPS = 2_000`, `MAX_GROUP_STEPS = 500`, global `MAX_TOTAL_PATH_POINTS = 25_000`), repeat & `delay_after_ms` support, and `should_stop()` checks between children/repeats.
+  - Added **Capture as expandable block** toggle (`record_as_block`, default `true`) in the Record popover and **Wrap as block** button in the quick-sequence bar.
+  - Added chevron expand/collapse drawers for `Group` (including nested `MousePath`) and `MousePath` blocks (inline point rendering capped at `60` with **Show all** toggle), plus inline and inspector **Decompose block** (`Ungroup`) flattening in place.
+- **Macro Toolbar Sequence Import & Export** (`src/components/MacroTab.tsx`): placed **Import (`.cadseq`)** and **Export (`.cadseq`)** buttons in the left toolbar cluster immediately after the Trash button (separated by a hairline divider) with inline status/error toast feedback.
+- **Settings -> Profiles File Explorer Import & Export** (`src/components/SettingsTab.tsx`, `src/App.tsx`): added **Import file** / **Export file** (`.cadprof` / `.json`) buttons alongside JSON editor import and a **Reset** button when dirty.
+
+### Changed
+- **Redesigned Win32 Floating Recording & Countdown Pill** (`src-tauri/src/platform/rec_border_win32.rs`): replaced the flat rectangle with a 32-bit premultiplied BGRA DIB (`CreateDIBSection`) + `UpdateLayeredWindow(ULW_ALPHA)` true capsule featuring SDF anti-aliased corners, soft drop shadow, subtle top sheen, radial glowing crimson (`REC`) / amber (`STARTING IN`) status dot, 1px vertical divider, rounded keycap/countdown badge (`[ F9 ]` / `[ 3 ]`), ClearType text, and Per-Monitor DPI scaling (`GetDpiForMonitor`). Removed `SetLayeredWindowAttributes` from the pill HWND (kept only on the 4 blue border strips).
+- **Auto-Show Profile JSON & Green Active Badge** (`src/components/SettingsTab.tsx`, `src/styles/app.css`): opening **Settings -> Profiles** immediately renders the active profile's syntax-highlighted JSON with dirty tracking; the active profile card displays a distinct emerald pill badge with glowing green dot (`.profile-active-badge` / `.profile-active-dot`).
+
+### Fixed
+- **Multi-profile card compression bug** (`src/styles/app.css`): added `flex: 0 0 auto; flex-shrink: 0;` to `.profile-card` and `.profiles-cards-scroll` so creating many profiles scrolls cleanly instead of squashing cards.
+- Hardened backend based on security audit: `file.metadata()` after `File::open`, `script.sanitize()` before `ensure_unique_step_ids`, skipping trailing group sleep when `should_stop()` is active, and `pill_w` clamp + `checked_mul` for DIB buffer allocation.
+
+### Verification
+- Clippy: `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` -> 0 warnings, 0 errors.
+- Rust unit tests: 51 passed, 0 failed (`cargo test --manifest-path src-tauri/Cargo.toml`).
+- TypeScript check: 0 errors (`npm run typecheck`).
+- Frontend tests: 3 files, 19 passed, 0 failed (`npm test`).
+- Vite production build: built cleanly in `1.22s` (standalone) / `1.31s` (Tauri pre-build).
+- Release binary: `src-tauri/target/release/cadence.exe` (`4.31 MB` / `4,523,520` bytes), built cleanly in `1m 07s` with 0 warnings.
+- Live smoke test: `PID 32332`, `HasExited: False`, `Responding: True`, Working Set `30.0 MB`, Private Memory `7.7 MB`, `Stopped cleanly: True`.
+- Production npm audit: 0 vulnerabilities (`npm audit --omit=dev`).
+- Audits: Backend Security **PASS**, Frontend Security **PASS**, QA Auditor v0.4.2 **8/8 PASS**, Final Security/Privacy/Leak/Dependency Audit **PASS** (`windows 0.101.0` + 4 features only, zero new crates/npm deps, 0 secrets/paths/emails/emojis/network/exec/XSS, `Capture/` untouched).
+
 ## [0.4.1] - 2026-12-20
 
 ### Added

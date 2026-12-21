@@ -4,6 +4,41 @@ All notable changes to Cadence are documented in this file.
 
 The format follows Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.4.3] - 2026-12-20
+
+### Fixed
+- **Live Capture recording outside Cadence & desktop clicks** (`src-tauri/src/runtime.rs`, `src-tauri/src/platform/windows.rs`):
+  - Removed the `!own_focused` gate that dropped mouse moves, keys, and the very first click outside Cadence (Windows fires `WH_MOUSE_LL` before updating `GetForegroundWindow`).
+  - Added lock-free, `SendMessage`-free `root_hwnd_pid_at_point` and `foreground_root_hwnd_pid` helpers so Live Capture rejects only events physically landing on Cadence's own HWND/PID at 60+ Hz without stalling on hung windows.
+  - Released keyboard focus from popover controls when starting capture so Space/Enter cannot re-click **Start capture**.
+- **`F9` stop hotkey reliability** (`src-tauri/src/core/trigger.rs`, `src-tauri/src/runtime.rs`, `src/App.tsx`):
+  - Added `macro_countdown` to `ModuleRunningFlags` so pressing `F9` during countdown stops cleanly instead of restarting a fresh countdown.
+  - Fixed backup `GetAsyncKeyState` polling to run on a fixed `40ms` cadence outside `RecvTimeoutError::Timeout` (never starved by 62 Hz `MouseMove`), armed only after the stop key is seen released once (`rec_stop_armed`) so holding `F9` on start never instantly aborts.
+  - Added fallback `VK_F9` (`0x78`) + `panic_hotkey` exit when `record_hotkey` is cleared (`None`), OS auto-repeat deduplication in `TriggerStateMachine`, DOM `keydown` fallback in `App.tsx`, and unified `handleStopMacroRecord` to always invoke `stopMacroRecording()`.
+- **Single-Instance Guard** (`src-tauri/src/lib.rs`): added session-scoped `Local\CadenceSingleInstanceMutex` (`CloseHandle` on drop, `Win32_Security` feature) preventing competing `cadence.exe` processes in System Tray from colliding on hooks and `F9`.
+- **Resolved Old/New Record UI & Mode Conflicts** (`src-tauri/src/models/macro_model.rs`, `src-tauri/src/commands.rs`, `src/components/MacroTab.tsx`, `src/lib/tauriBridge.ts`, `src/lib/i18n.ts`):
+  - Persisted `record_mode` (`live` | `window`) in `MacroProfileConfig` so the `F9` hotkey and Record popover share one unified session configuration; removed unused legacy `start_macro_recording` command.
+  - Renamed right sidebar section from **Playback & recording** to **Playback**, validated `captured_window_hwnd` strictly against live open windows (disabling **Start capture** on stale/dead HWNDs), and added a live window picker + refresh inside `BackgroundWindow` replay.
+- **Full-Stack Macro Debugger Fixes**:
+  - Added `TrackingInjector` in `runtime.rs` releasing all still-held keys (including inside `MacroStep::Group` blocks, chords, or stopped delays) in reverse order on worker exit, plus `MacroRecorder.stop()` auto-closing unpaired `KeyDown` steps.
+  - Added `should_stop()` checks inside all `MouseClick` / `KeyTap` repeat loops, waited/retried on `GuardBlocked` instead of skipping `Direct` + `Once` macro steps, hid the Pick Point reticle in `CapturedPoint`, made `BackgroundWindow` `MouseMove`/`MousePath` preserve `delay_after()`, and checked `is_minimized` in background macro replay.
+  - Added `mouse_move` Inspector (X/Y steppers, Pick button, Delay after), `key_down`/`key_up` Delay after stepper, local draft commit for `Group` name, recursive `Apply all` inside `Group` blocks, AZERTY-aware `domEventToLayoutVk` + `isExtendedVk`, `.macro-row-wrap` drag refs, auto-removal of empty `Group`/`MousePath` after deleting last item, `unique_epoch_id` collision-free import IDs, and `async start_macro_recording_session`.
+
+### Changed
+- **Removed floating `REC | STOP: F9` / countdown pill** (`src-tauri/src/platform/rec_border_win32.rs`, `src-tauri/Cargo.toml`): kept strictly the 4 clean click-through blue border strips (`#3b82f6`, `4px`, DWM extended bounds + monitor clamp) and removed the unused `Win32_UI_HiDpi` feature flag.
+- **Active profile card styling** (`src/styles/app.css`): changed `.profile-card[data-active="true"]` to neutral `var(--bg-surface)` background so only the green border and green **Active** pill badge highlight the active profile.
+
+### Verification
+- Clippy: `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` -> 0 warnings, 0 errors.
+- Rust unit tests: 54 passed, 0 failed (`cargo test --manifest-path src-tauri/Cargo.toml`).
+- TypeScript check: 0 errors (`npm run typecheck`).
+- Frontend tests: 3 files, 20 passed, 0 failed (`npm test`).
+- Vite production build: built cleanly in `1.44s` (standalone) / `1.28s` (Tauri pre-build).
+- Release binary: `src-tauri/target/release/cadence.exe` (`4.32 MB` / `4,527,616` bytes), built cleanly in `1m 08s` with 0 warnings.
+- Live smoke test: `PID 33088`, `HasExited: False`, `Responding: True`, Working Set `29.6 MB`, Private Memory `8.6 MB`, `Stopped cleanly: True`.
+- Production npm audit: 0 vulnerabilities (`npm audit --omit=dev`).
+- Audits: Backend Security **PASS** (`rec_stop_armed` + `TrackingInjector` fixes applied), Frontend Security **PASS**, QA Auditor v0.4.3 **7/7 PASS**, Final Security/Privacy/Leak/Dependency Audit **PASS** (`windows 0.101.0` direct, `+Win32_Security` / `-Win32_UI_HiDpi`, zero new crates/npm deps, 0 secrets/paths/emails/emojis/network/exec/XSS, `Capture/` untouched).
+
 ## [0.4.2] - 2026-12-20
 
 ### Added

@@ -103,6 +103,34 @@ pub enum MacroStep {
         #[serde(default = "default_true")]
         enabled: bool,
     },
+    Group {
+        id: String,
+        name: String,
+        steps: Vec<MacroStep>,
+        #[serde(default = "default_one")]
+        repeat: u32,
+        #[serde(default)]
+        delay_after_ms: u64,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+}
+
+pub const MAX_MACRO_STEPS: usize = 2_000;
+pub const MAX_GROUP_STEPS: usize = 500;
+pub const MAX_MOUSE_PATH_POINTS: usize = 5_000;
+pub const MAX_TOTAL_PATH_POINTS: usize = 25_000;
+pub const MAX_MACRO_NAME_CHARS: usize = 64;
+pub const MAX_STEP_LABEL_CHARS: usize = 32;
+
+fn truncate_trimmed(s: &mut String, max_chars: usize, fallback: &str) {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        *s = fallback.to_string();
+        return;
+    }
+    let truncated: String = trimmed.chars().take(max_chars).collect();
+    *s = truncated;
 }
 
 impl MacroStep {
@@ -114,7 +142,8 @@ impl MacroStep {
             | MacroStep::KeyTap { id, .. }
             | MacroStep::KeyDown { id, .. }
             | MacroStep::KeyUp { id, .. }
-            | MacroStep::Delay { id, .. } => id,
+            | MacroStep::Delay { id, .. }
+            | MacroStep::Group { id, .. } => id,
         }
     }
 
@@ -126,15 +155,16 @@ impl MacroStep {
             | MacroStep::KeyTap { enabled, .. }
             | MacroStep::KeyDown { enabled, .. }
             | MacroStep::KeyUp { enabled, .. }
-            | MacroStep::Delay { enabled, .. } => *enabled,
+            | MacroStep::Delay { enabled, .. }
+            | MacroStep::Group { enabled, .. } => *enabled,
         }
     }
 
     pub fn repeat_count(&self) -> u32 {
         match self {
-            MacroStep::MouseClick { repeat, .. } | MacroStep::KeyTap { repeat, .. } => {
-                (*repeat).clamp(1, 999)
-            }
+            MacroStep::MouseClick { repeat, .. }
+            | MacroStep::KeyTap { repeat, .. }
+            | MacroStep::Group { repeat, .. } => (*repeat).clamp(1, 999),
             _ => 1,
         }
     }
@@ -146,12 +176,18 @@ impl MacroStep {
             | MacroStep::MousePath { delay_after_ms, .. }
             | MacroStep::KeyTap { delay_after_ms, .. }
             | MacroStep::KeyDown { delay_after_ms, .. }
-            | MacroStep::KeyUp { delay_after_ms, .. } => *delay_after_ms,
+            | MacroStep::KeyUp { delay_after_ms, .. }
+            | MacroStep::Group { delay_after_ms, .. } => *delay_after_ms,
             MacroStep::Delay { .. } => 0,
         }
     }
 
     pub fn sanitize(&mut self) {
+        let mut budget = MAX_TOTAL_PATH_POINTS;
+        self.sanitize_with_budget(&mut budget);
+    }
+
+    pub fn sanitize_with_budget(&mut self, point_budget: &mut usize) {
         match self {
             MacroStep::MouseClick {
                 repeat,
@@ -166,31 +202,86 @@ impl MacroStep {
                 delay_after_ms,
                 ..
             } => {
-                if points.len() > 5_000 {
-                    points.truncate(5_000);
+                let cap = MAX_MOUSE_PATH_POINTS.min(*point_budget);
+                if points.len() > cap {
+                    points.truncate(cap);
                 }
+                *point_budget = point_budget.saturating_sub(points.len());
                 for pt in points.iter_mut() {
                     pt.dt_ms = pt.dt_ms.min(60_000);
                 }
                 *delay_after_ms = (*delay_after_ms).min(600_000);
             }
-            MacroStep::MouseMove { delay_after_ms, .. }
-            | MacroStep::KeyDown { delay_after_ms, .. }
-            | MacroStep::KeyUp { delay_after_ms, .. } => {
+            MacroStep::MouseMove { delay_after_ms, .. } => {
+                *delay_after_ms = (*delay_after_ms).min(600_000);
+            }
+            MacroStep::KeyDown {
+                label,
+                delay_after_ms,
+                ..
+            }
+            | MacroStep::KeyUp {
+                label,
+                delay_after_ms,
+                ..
+            } => {
+                truncate_trimmed(label, MAX_STEP_LABEL_CHARS, "KEY");
                 *delay_after_ms = (*delay_after_ms).min(600_000);
             }
             MacroStep::KeyTap {
+                label,
                 dwell_ms,
                 repeat,
                 delay_after_ms,
                 ..
             } => {
+                truncate_trimmed(label, MAX_STEP_LABEL_CHARS, "KEY");
                 *dwell_ms = (*dwell_ms).clamp(1, 5_000);
                 *repeat = (*repeat).clamp(1, 999);
                 *delay_after_ms = (*delay_after_ms).min(600_000);
             }
             MacroStep::Delay { ms, .. } => {
                 *ms = (*ms).clamp(1, 600_000);
+            }
+            MacroStep::Group {
+                name,
+                steps,
+                repeat,
+                delay_after_ms,
+                ..
+            } => {
+                truncate_trimmed(name, MAX_MACRO_NAME_CHARS, "Block");
+                *repeat = (*repeat).clamp(1, 999);
+                *delay_after_ms = (*delay_after_ms).min(600_000);
+
+                // Enforce max nesting depth 2: flatten any nested groups inside children.
+                {
+                    let mut flattened = Vec::with_capacity(steps.len());
+                    fn drain_flat(list: Vec<MacroStep>, out: &mut Vec<MacroStep>, rem_depth: usize) {
+                        for item in list {
+                            if out.len() >= MAX_GROUP_STEPS {
+                                break;
+                            }
+                            if let MacroStep::Group { steps: inner, .. } = item {
+                                if rem_depth > 0 {
+                                    drain_flat(inner, out, rem_depth - 1);
+                                }
+                            } else {
+                                out.push(item);
+                            }
+                        }
+                    }
+                    let orig = std::mem::take(steps);
+                    drain_flat(orig, &mut flattened, 8);
+                    *steps = flattened;
+                }
+
+                if steps.len() > MAX_GROUP_STEPS {
+                    steps.truncate(MAX_GROUP_STEPS);
+                }
+                for child in steps.iter_mut() {
+                    child.sanitize_with_budget(point_budget);
+                }
             }
         }
     }
@@ -231,6 +322,8 @@ pub struct MacroRecordSessionOptions {
     pub record_delays: bool,
     pub record_mouse_moves: bool,
     pub append: bool,
+    #[serde(default)]
+    pub as_block: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -272,9 +365,7 @@ impl MacroScript {
     }
 
     pub fn sanitize(&mut self) {
-        if self.name.trim().is_empty() {
-            self.name = "Macro".to_string();
-        }
+        truncate_trimmed(&mut self.name, MAX_MACRO_NAME_CHARS, "Macro");
         if !self.speed_multiplier.is_finite() {
             self.speed_multiplier = 1.0;
         }
@@ -284,8 +375,12 @@ impl MacroScript {
         if let MacroRepeatMode::Count(n) = self.repeat_mode {
             self.repeat_mode = MacroRepeatMode::Count(n.max(1));
         }
+        if self.steps.len() > MAX_MACRO_STEPS {
+            self.steps.truncate(MAX_MACRO_STEPS);
+        }
+        let mut point_budget = MAX_TOTAL_PATH_POINTS;
         for step in &mut self.steps {
-            step.sanitize();
+            step.sanitize_with_budget(&mut point_budget);
         }
     }
 }
@@ -300,6 +395,8 @@ pub struct MacroProfileConfig {
     pub record_countdown_secs: u32,
     #[serde(default)]
     pub record_append: bool,
+    #[serde(default = "default_true")]
+    pub record_as_block: bool,
     pub play_hotkey: Option<HotkeyBinding>,
     pub record_hotkey: Option<HotkeyBinding>,
     pub trigger_mode: TriggerMode,
@@ -315,6 +412,7 @@ impl Default for MacroProfileConfig {
             record_mouse_moves: false,
             record_countdown_secs: 0,
             record_append: false,
+            record_as_block: true,
             play_hotkey: Some(HotkeyBinding::key(0x77, "F8")), // VK_F8
             record_hotkey: Some(HotkeyBinding::key(0x78, "F9")), // VK_F9
             trigger_mode: TriggerMode::Toggle,

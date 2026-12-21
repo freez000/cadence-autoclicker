@@ -216,6 +216,33 @@ pub fn execute_macro_step_with_stop(
     mut sleep_ms: impl FnMut(u64),
     mut should_stop: impl FnMut() -> bool,
 ) -> TickOutcome {
+    execute_macro_step_inner(
+        step,
+        speed_multiplier,
+        ctx,
+        target,
+        own,
+        injector,
+        inspector,
+        &mut sleep_ms,
+        &mut should_stop,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_macro_step_inner(
+    step: &MacroStep,
+    speed_multiplier: f64,
+    ctx: MacroExecContext,
+    target: &TargetWindowConfig,
+    own: &OwnAppContext,
+    injector: &dyn InputInjector,
+    inspector: &dyn WindowInspector,
+    sleep_ms: &mut impl FnMut(u64),
+    should_stop: &mut impl FnMut() -> bool,
+    depth: usize,
+) -> TickOutcome {
     if !step.is_enabled() {
         return TickOutcome::Executed;
     }
@@ -359,7 +386,7 @@ pub fn execute_macro_step_with_stop(
                 let reps = (*repeat).clamp(1, 999);
                 let mut last = Ok(());
                 for r in 0..reps {
-                    last = send_click(injector, *button, *click_kind, &mut sleep_ms);
+                    last = send_click(injector, *button, *click_kind, sleep_ms);
                     if last.is_err() {
                         break;
                     }
@@ -552,9 +579,49 @@ pub fn execute_macro_step_with_stop(
                 }
             }
         }
+        MacroStep::Group {
+            steps, repeat, ..
+        } => {
+            if depth >= 2 {
+                return TickOutcome::Executed;
+            }
+            let reps = (*repeat).clamp(1, 999);
+            for r in 0..reps {
+                if should_stop() {
+                    return TickOutcome::Executed;
+                }
+                for child in steps {
+                    if should_stop() {
+                        return TickOutcome::Executed;
+                    }
+                    if !child.is_enabled() {
+                        continue;
+                    }
+                    let child_out = execute_macro_step_inner(
+                        child,
+                        speed_multiplier,
+                        ctx,
+                        target,
+                        own,
+                        injector,
+                        inspector,
+                        sleep_ms,
+                        should_stop,
+                        depth + 1,
+                    );
+                    if child_out != TickOutcome::Executed {
+                        return child_out;
+                    }
+                }
+                if r + 1 < reps && !should_stop() {
+                    sleep_ms(scale(35));
+                }
+            }
+            TickOutcome::Executed
+        }
     };
 
-    if outcome == TickOutcome::Executed {
+    if outcome == TickOutcome::Executed && !should_stop() {
         let after = step.delay_after();
         if after > 0 {
             sleep_ms(scale(after));
@@ -1242,5 +1309,104 @@ mod tests {
             TickOutcome::Executed
         );
         assert!(inj.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn macro_group_executes_children_with_repeat_and_respects_stop() {
+        let own = OwnAppContext {
+            own_pid: 999,
+            own_hwnds: vec![1],
+            own_window_map: std::collections::HashMap::new(),
+        };
+        let inj = MockInjector::default();
+        let notepad = WindowInfo {
+            root_hwnd: 500,
+            root_pid: 123,
+            title: "Notepad".to_string(),
+            process_name: "notepad.exe".to_string(),
+            is_minimized: false,
+        };
+        let insp = MockInspector {
+            fg: Some(notepad.clone()),
+            at_point: Some(notepad),
+        };
+
+        let group = MacroStep::Group {
+            id: "g1".to_string(),
+            name: "Combo".to_string(),
+            steps: vec![
+                MacroStep::KeyTap {
+                    id: "c1".to_string(),
+                    vk: 69,
+                    label: "E".to_string(),
+                    dwell_ms: 10,
+                    extended: false,
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                    repeat: 1,
+                    delay_after_ms: 0,
+                    enabled: true,
+                },
+                MacroStep::KeyTap {
+                    id: "c2".to_string(),
+                    vk: 83,
+                    label: "S".to_string(),
+                    dwell_ms: 10,
+                    extended: false,
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                    repeat: 1,
+                    delay_after_ms: 0,
+                    enabled: false,
+                },
+            ],
+            repeat: 2,
+            delay_after_ms: 50,
+            enabled: true,
+        };
+
+        let mut sleeps = Vec::new();
+        assert_eq!(
+            execute_macro_step_with_stop(
+                &group,
+                1.0,
+                MacroExecContext::default(),
+                &TargetWindowConfig::default(),
+                &own,
+                &inj,
+                &insp,
+                |ms| sleeps.push(ms),
+                || false,
+            ),
+            TickOutcome::Executed
+        );
+        assert_eq!(
+            *inj.events.lock().unwrap(),
+            vec!["kdown:69", "kup:69", "kdown:69", "kup:69"]
+        );
+        assert_eq!(sleeps, vec![10, 35, 10, 50]);
+
+        inj.events.lock().unwrap().clear();
+        let mut checks = 0;
+        assert_eq!(
+            execute_macro_step_with_stop(
+                &group,
+                1.0,
+                MacroExecContext::default(),
+                &TargetWindowConfig::default(),
+                &own,
+                &inj,
+                &insp,
+                |_| {},
+                || {
+                    checks += 1;
+                    checks > 2
+                },
+            ),
+            TickOutcome::Executed
+        );
+        assert_eq!(*inj.events.lock().unwrap(), vec!["kdown:69", "kup:69"]);
     }
 }

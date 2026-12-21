@@ -178,6 +178,10 @@ pub fn run() {
             commands::set_always_on_top,
             commands::export_profile,
             commands::import_profile,
+            commands::export_sequence_file,
+            commands::import_sequence_file,
+            commands::export_profile_file,
+            commands::import_profile_file,
             commands::get_app_version,
         ])
         .build(tauri::generate_context!())

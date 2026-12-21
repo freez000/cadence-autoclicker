@@ -129,6 +129,7 @@ struct ActiveRecordSession {
     target_hwnd: Option<isize>,
     target_label: Option<String>,
     append: bool,
+    as_block: bool,
     countdown_remaining: Option<u32>,
     cancel_countdown: Arc<AtomicBool>,
 }
@@ -140,6 +141,7 @@ impl Default for ActiveRecordSession {
             target_hwnd: None,
             target_label: None,
             append: false,
+            as_block: true,
             countdown_remaining: None,
             cancel_countdown: Arc::new(AtomicBool::new(false)),
         }
@@ -152,6 +154,7 @@ pub struct CadenceRuntime {
     pub store: Arc<Mutex<AppConfigStore>>,
     pub own_ctx: Arc<Mutex<OwnAppContext>>,
     pub counters: Arc<RuntimeCounters>,
+    pub dialog_open: AtomicBool,
     pub guard: Arc<Mutex<GuardStatus>>,
     pub macro_step_index: Arc<Mutex<Option<usize>>>,
     pub uipi_warning: Arc<Mutex<Option<String>>>,
@@ -188,6 +191,7 @@ impl CadenceRuntime {
             store: Arc::new(Mutex::new(loaded)),
             own_ctx: Arc::new(Mutex::new(own_ctx)),
             counters: Arc::new(RuntimeCounters::default()),
+            dialog_open: AtomicBool::new(false),
             guard: Arc::new(Mutex::new(GuardStatus::Clear)),
             macro_step_index: Arc::new(Mutex::new(None)),
             uipi_warning: Arc::new(Mutex::new(None)),
@@ -773,6 +777,7 @@ impl CadenceRuntime {
                 record_delays: mc.record_delays,
                 record_mouse_moves: mc.record_mouse_moves,
                 append: mc.record_append,
+                as_block: mc.record_as_block,
             }
         };
         self.start_macro_recording_session(opts);
@@ -800,6 +805,7 @@ impl CadenceRuntime {
                 mc.record_delays = opts.record_delays;
                 mc.record_mouse_moves = opts.record_mouse_moves;
                 mc.record_append = opts.append;
+                mc.record_as_block = opts.as_block;
                 mc.record_countdown_secs = opts.countdown_secs.min(10);
             }
             let lbl = store
@@ -822,6 +828,7 @@ impl CadenceRuntime {
             sess.target_hwnd = opts.target_hwnd;
             sess.target_label = opts.target_label.clone();
             sess.append = opts.append;
+            sess.as_block = opts.as_block;
             sess.countdown_remaining = if countdown > 0 { Some(countdown) } else { None };
             sess.cancel_countdown = Arc::clone(&cancel_flag);
         }
@@ -944,7 +951,7 @@ impl CadenceRuntime {
     }
 
     pub fn stop_macro_recording(&self) -> Vec<MacroStep> {
-        let (mode, target_hwnd, target_label, append) = {
+        let (mode, target_hwnd, target_label, append, as_block) = {
             let mut sess = self.record_session.lock().unwrap_or_else(|p| p.into_inner());
             sess.cancel_countdown.store(true, Ordering::Release);
             sess.countdown_remaining = None;
@@ -953,6 +960,7 @@ impl CadenceRuntime {
                 sess.target_hwnd,
                 sess.target_label.clone(),
                 sess.append,
+                sess.as_block,
             )
         };
         #[cfg(windows)]
@@ -965,10 +973,30 @@ impl CadenceRuntime {
             }
         }
         self.counters.macro_recording.store(false, Ordering::Release);
-        let steps = {
+        let mut steps = {
             let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
             compact_recorded_steps(rec.stop())
         };
+        if as_block && steps.len() >= 2 {
+            let block_name = if mode == MacroRecordMode::Window {
+                target_label
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Capture".to_string())
+            } else {
+                "Capture".to_string()
+            };
+            let mut block = MacroStep::Group {
+                id: format!("blk-{}", self.now_ms()),
+                name: block_name,
+                steps,
+                repeat: 1,
+                delay_after_ms: 0,
+                enabled: true,
+            };
+            block.sanitize();
+            steps = vec![block];
+        }
         if !steps.is_empty() || mode == MacroRecordMode::Window {
             let updated_store = {
                 let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -1834,6 +1862,12 @@ fn retag_step_id(step: &MacroStep, new_id: String) -> MacroStep {
         | MacroStep::KeyDown { id, .. }
         | MacroStep::KeyUp { id, .. }
         | MacroStep::Delay { id, .. } => *id = new_id,
+        MacroStep::Group { id, steps, .. } => {
+            *id = new_id.clone();
+            for (idx, child) in steps.iter_mut().enumerate() {
+                *child = retag_step_id(child, format!("{}-{}", new_id, idx + 1));
+            }
+        }
     }
     s
 }

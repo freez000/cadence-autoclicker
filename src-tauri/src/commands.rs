@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, State};
@@ -9,6 +10,35 @@ use crate::models::{
     MacroStep, ModuleKind, TelemetrySnapshot, WindowEntry,
 };
 use crate::runtime::CadenceRuntime;
+
+struct DialogOpenGuard(Arc<CadenceRuntime>);
+impl DialogOpenGuard {
+    fn acquire(rt: &Arc<CadenceRuntime>) -> Result<Self, String> {
+        rt.dialog_open
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "a file dialog is already open".to_string())?;
+        Ok(Self(Arc::clone(rt)))
+    }
+}
+impl Drop for DialogOpenGuard {
+    fn drop(&mut self) {
+        self.0.dialog_open.store(false, Ordering::Release);
+    }
+}
+
+fn main_owner_hwnd(rt: &CadenceRuntime) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        rt.app
+            .get_webview_window("main")
+            .and_then(|w| crate::platform::hud_win32::extract_hwnd(&w))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = rt;
+        None
+    }
+}
 
 #[tauri::command]
 pub fn get_state(rt: State<'_, Arc<CadenceRuntime>>) -> FullAppState {
@@ -229,6 +259,210 @@ pub async fn import_profile(
     })
     .await
     .map_err(|e| format!("import_profile failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn export_sequence_file(
+    macro_id: String,
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<Option<String>, String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        let (default_name, payload) = {
+            let store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            let script = store
+                .active_profile()
+                .macro_config
+                .macros
+                .iter()
+                .find(|m| m.id == macro_id)
+                .ok_or_else(|| "sequence not found".to_string())?;
+            let data = ProfileStorage::serialize_sequence_file(script)?;
+            (script.name.clone(), data)
+        };
+        #[cfg(windows)]
+        {
+            use crate::platform::file_dialog_win32::{pick_save_file, GUID_SEQ_DIALOG};
+            let Some(path) = pick_save_file(
+                main_owner_hwnd(&rt_arc),
+                "Export Cadence Sequence",
+                &default_name,
+                "cadseq",
+                &[
+                    ("Cadence Sequence (*.cadseq)", "*.cadseq"),
+                    ("JSON (*.json)", "*.json"),
+                ],
+                GUID_SEQ_DIALOG,
+            )?
+            else {
+                return Ok(None);
+            };
+            ProfileStorage::write_atomic_bytes(&path, payload.as_bytes())?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("sequence.cadseq")
+                .to_string();
+            Ok(Some(name))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (default_name, payload);
+            Err("native file dialog is only supported on Windows".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("export_sequence_file failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn import_sequence_file(
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<Option<AppConfigStore>, String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        #[cfg(windows)]
+        {
+            use crate::platform::file_dialog_win32::{pick_open_file, GUID_SEQ_DIALOG};
+            let Some(path) = pick_open_file(
+                main_owner_hwnd(&rt_arc),
+                "Import Cadence Sequence",
+                &[
+                    ("Cadence Sequences (*.cadseq;*.json)", "*.cadseq;*.json"),
+                    ("Cadence Sequence (*.cadseq)", "*.cadseq"),
+                    ("JSON (*.json)", "*.json"),
+                ],
+                GUID_SEQ_DIALOG,
+            )?
+            else {
+                return Ok(None);
+            };
+            let raw = ProfileStorage::read_bounded_utf8(&path)?;
+            let new_id = format!("macro-{}", rt_arc.now_ms());
+            let script = ProfileStorage::deserialize_sequence_file(&raw, new_id.clone())?;
+            let updated = {
+                let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+                let mc = &mut store.active_profile_mut().macro_config;
+                if mc.macros.len() >= 200 {
+                    return Err("maximum sequence limit reached".to_string());
+                }
+                mc.macros.push(script);
+                mc.active_macro_id = new_id;
+                store.sanitize();
+                store.clone()
+            };
+            ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;
+            let _ = rt_arc.app.emit("cadence:store-updated", &updated);
+            rt_arc.emit_telemetry(true);
+            Ok(Some(updated))
+        }
+        #[cfg(not(windows))]
+        {
+            Err("native file dialog is only supported on Windows".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("import_sequence_file failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn export_profile_file(
+    profile_id: String,
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<Option<String>, String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        let (default_name, payload) = {
+            let store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            let name = store
+                .profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .map(|p| p.name.clone())
+                .ok_or_else(|| "profile not found".to_string())?;
+            let data = ProfileStorage::serialize_profile_file(&store, &profile_id)?;
+            (name, data)
+        };
+        #[cfg(windows)]
+        {
+            use crate::platform::file_dialog_win32::{pick_save_file, GUID_PROF_DIALOG};
+            let Some(path) = pick_save_file(
+                main_owner_hwnd(&rt_arc),
+                "Export Cadence Profile",
+                &default_name,
+                "cadprof",
+                &[
+                    ("Cadence Profile (*.cadprof)", "*.cadprof"),
+                    ("JSON (*.json)", "*.json"),
+                ],
+                GUID_PROF_DIALOG,
+            )?
+            else {
+                return Ok(None);
+            };
+            ProfileStorage::write_atomic_bytes(&path, payload.as_bytes())?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("profile.cadprof")
+                .to_string();
+            Ok(Some(name))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (default_name, payload);
+            Err("native file dialog is only supported on Windows".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("export_profile_file failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn import_profile_file(
+    rt: State<'_, Arc<CadenceRuntime>>,
+) -> Result<Option<AppConfigStore>, String> {
+    let rt_arc = Arc::clone(rt.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        #[cfg(windows)]
+        {
+            use crate::platform::file_dialog_win32::{pick_open_file, GUID_PROF_DIALOG};
+            let Some(path) = pick_open_file(
+                main_owner_hwnd(&rt_arc),
+                "Import Cadence Profile",
+                &[
+                    ("Cadence Profiles (*.cadprof;*.json)", "*.cadprof;*.json"),
+                    ("Cadence Profile (*.cadprof)", "*.cadprof"),
+                    ("JSON (*.json)", "*.json"),
+                ],
+                GUID_PROF_DIALOG,
+            )?
+            else {
+                return Ok(None);
+            };
+            let raw = ProfileStorage::read_bounded_utf8(&path)?;
+            let updated = {
+                let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+                let new_id = format!("profile-{}", rt_arc.now_ms());
+                ProfileStorage::import_profile_json(&mut store, &raw, new_id)?;
+                store.clone()
+            };
+            ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;
+            let _ = rt_arc.app.emit("cadence:store-updated", &updated);
+            rt_arc.emit_telemetry(true);
+            Ok(Some(updated))
+        }
+        #[cfg(not(windows))]
+        {
+            Err("native file dialog is only supported on Windows".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("import_profile_file failed: {}", e))?
 }
 
 #[tauri::command]

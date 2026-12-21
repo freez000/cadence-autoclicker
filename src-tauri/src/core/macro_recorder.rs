@@ -258,7 +258,8 @@ pub fn compact_recorded_steps(raw: Vec<MacroStep>) -> Vec<MacroStep> {
                         | MacroStep::MousePath { delay_after_ms, .. }
                         | MacroStep::KeyTap { delay_after_ms, .. }
                         | MacroStep::KeyDown { delay_after_ms, .. }
-                        | MacroStep::KeyUp { delay_after_ms, .. } => {
+                        | MacroStep::KeyUp { delay_after_ms, .. }
+                        | MacroStep::Group { delay_after_ms, .. } => {
                             *delay_after_ms = delay_after_ms.saturating_add(*ms).min(600_000);
                             continue;
                         }

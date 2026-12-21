@@ -1,4 +1,6 @@
 #[cfg(windows)]
+pub mod file_dialog_win32;
+#[cfg(windows)]
 pub mod hooks;
 #[cfg(windows)]
 pub mod hud_win32;

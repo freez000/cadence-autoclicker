@@ -4,6 +4,39 @@ All notable changes to Cadence are documented in this file.
 
 The format follows Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [0.4.1] - 2026-12-20
+
+### Added
+- **Grouped `MousePath` recording block** (`src-tauri/src/models/macro_model.rs`, `src-tauri/src/core/macro_recorder.rs`, `src-tauri/src/core/engine.rs`, `src/components/MacroTab.tsx`):
+  - Pass 3 of `compact_recorded_steps` groups runs of 2+ consecutive enabled `MouseMove` steps into a single `MacroStep::MousePath` block preserving exact per-point `dt_ms` (clamped to `60_000 ms`, max `5_000` points enforced immediately on compaction and in `sanitize()`) and trailing `delay_after_ms`.
+  - Added compact `Mouse path` timeline row (`N pts (x1,y1 -> x2,y2)`), duration calculation, and inspector summary.
+  - `Direct` replay checks `SafetyPolicy::check_mouse_action` per point and aborts immediately on Panic Stop / Stop via `execute_macro_step_with_stop`; `BackgroundWindow` replay skips physical cursor movement.
+- **Unthrottled live green step sweep** (`src-tauri/src/runtime.rs`, `src/lib/tauriBridge.ts`, `src/App.tsx`, `src/styles/app.css`):
+  - Emits unthrottled `"cadence:macro-step"` (`Option<usize>`) right before every enabled macro step (cleared to `None` on explicit stop and worker exit) so even fast steps flash emerald green immediately.
+  - Upgraded `.macro-row[data-executing="true"]` CSS to override hover and selected states with crisp emerald highlight and `3px` left accent bar.
+- **Full-height VS Code-style JSON editor** (`src/components/ui/JsonCodeEditor.tsx`, `src/components/SettingsTab.tsx`, `src/styles/app.css`):
+  - Profiles JSON panel now fills all remaining vertical space with `resize: none`, overlaid scroll-synced transparent `<textarea>` over pure React-tokenized `<pre>` highlighting keys (`#9cdcfe`), strings (`#ce9178`), numbers (`#b5cea8`), booleans/null (`#569cd6`), and punctuation (`#808080`) with zero `dangerouslySetInnerHTML`.
+
+### Changed
+- **Live-moving pointer drag-and-drop** (`src/components/MacroTab.tsx`, `src/styles/app.css`): dragged macro row physically follows the pointer (`translateY(dragOffsetY)`, elevated `z-index` and drop shadow, zero blue drop line) and swaps in real time with neighboring rows across midpoints (including multi-row fast drags).
+- **Cleaner stop-key note in Macro Record popover** (`src/components/MacroTab.tsx`, `src/lib/i18n.ts`, `src/styles/app.css`): replaced the wordy 2-line blue note with a compact single-row pill (`Blue frame · Press [F9] to stop` / `Cadre bleu · Touche [F9] pour arrêter`).
+- **Localized default creation names** (`src/App.tsx`, `src/components/MacroTab.tsx`, `src/lib/i18n.ts`): newly created profiles, sequences, and duplicates now follow the active UI language (`Profile`/`Profil`, `Sequence`/`Séquence`, `copy`/`copie`).
+
+### Fixed
+- **Window-targeted blue recording border** (`src-tauri/src/platform/rec_border_win32.rs`, `src-tauri/src/runtime.rs`): uses `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` (stripping Win10/11 invisible shadow frame) with `GetWindowRect` fallback, skips minimized windows (`IsIconic`), clamps bounds to the window's monitor (`MonitorFromWindow` + `GetMonitorInfoW`), waits `40ms` after `focus_window`, and re-asserts `HWND_TOPMOST` every `100ms`.
+- Fixed `pointerdown` anchor fallback using `Number.isFinite(e.clientY)` for cross-browser / JSDOM drag reliability.
+
+### Verification
+- Clippy: `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` -> 0 warnings, 0 errors.
+- Rust unit tests: 47 passed, 0 failed (`cargo test --manifest-path src-tauri/Cargo.toml`).
+- TypeScript check: 0 errors (`npm run typecheck`).
+- Frontend tests: 3 files, 18 passed, 0 failed (`npm test`).
+- Vite production build: built cleanly in `1.18s` (standalone) / `1.27s` (Tauri pre-build).
+- Release binary: `src-tauri/target/release/cadence.exe` (`4.17 MB` / `4,369,920` bytes), built cleanly in `57.66s` with 0 warnings.
+- Live smoke test: `PID 35264`, `HasExited: False`, `Responding: True`, Working Set `31.4 MB`, Private Memory `8.2 MB`, `Stopped cleanly: True`.
+- Production npm audit: 0 vulnerabilities (`npm audit --omit=dev`).
+- Audits: Backend Security **PASS** (resolved `MousePath` immediate truncation & stop-abort advisory notes), Frontend Security **PASS**, Final Security/Privacy/Leak/Dependency Audit **PASS** (`windows 0.101.0` direct, 0 secrets/paths/emails/emojis/network/XSS, `Capture/` untouched), QA Auditor **7/7 PASS**.
+
 ## [0.4.0] - 2026-12-20
 
 ### Added

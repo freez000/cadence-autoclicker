@@ -180,6 +180,7 @@ export interface MacroProfileConfig {
   record_countdown_secs: number;
   record_append: boolean;
   record_as_block: boolean;
+  record_mode: MacroRecordMode;
   play_hotkey: HotkeyBinding | null;
   record_hotkey: HotkeyBinding | null;
   trigger_mode: TriggerMode;

@@ -72,6 +72,7 @@ export function createDefaultProfile(id: string, name: string): Profile {
       record_countdown_secs: 0,
       record_append: false,
       record_as_block: true,
+      record_mode: "live",
       play_hotkey: { vk: 0x77, label: "F8", ctrl: false, alt: false, shift: false, is_mouse: false },
       record_hotkey: { vk: 0x78, label: "F9", ctrl: false, alt: false, shift: false, is_mouse: false },
       trigger_mode: "toggle",
@@ -156,7 +157,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.4.2",
+        version: "0.4.3",
       };
     }
     return tauriInvoke<FullAppState>("get_state");
@@ -190,11 +191,6 @@ export const bridge = {
   async cancelCapture(): Promise<void> {
     if (!isTauriEnv()) return;
     await tauriInvoke("cancel_capture");
-  },
-
-  async startMacroRecording(): Promise<void> {
-    if (!isTauriEnv()) return;
-    await tauriInvoke("start_macro_recording");
   },
 
   async startMacroRecordingSession(options: MacroRecordSessionOptions): Promise<void> {

@@ -24,7 +24,7 @@ import {
   createDefaultStore,
   createDefaultTelemetry,
 } from "./lib/tauriBridge";
-import { domEventToVk } from "./lib/vkMap";
+import { domEventToLayoutVk, domEventToVk, isExtendedVk } from "./lib/vkMap";
 import type {
   AnimPreset,
   AppConfigStore,
@@ -109,7 +109,7 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.4.2");
+  const [version, setVersion] = useState("0.4.3");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
@@ -178,17 +178,35 @@ function MainWindow() {
       const curStore = storeRef.current;
       if (curCap.mode === "hotkey") {
         if (curCap.slot.startsWith("macro_step:")) {
+          // Reject mouse buttons on keyboard step bindings.
+          if (binding.is_mouse) return;
           const stepId = curCap.slot.slice("macro_step:".length);
+          const bareLabel = binding.label.includes("+")
+            ? binding.label.split("+").pop()!.trim()
+            : binding.label;
+          const ext = isExtendedVk(binding.vk);
           const profiles = curStore.profiles.map((p) => {
             if (p.id !== curStore.active_profile_id) return p;
             const macros = p.macro_config.macros.map((m) => {
               if (m.id !== p.macro_config.active_macro_id) return m;
-              const steps = m.steps.map((s) =>
-                s.id === stepId &&
-                (s.type === "key_tap" || s.type === "key_down" || s.type === "key_up")
-                  ? { ...s, vk: binding.vk, label: binding.label }
-                  : s
-              );
+              const steps = m.steps.map((s) => {
+                if (s.id !== stepId) return s;
+                if (s.type === "key_tap") {
+                  return {
+                    ...s,
+                    vk: binding.vk,
+                    label: bareLabel,
+                    ctrl: binding.ctrl,
+                    alt: binding.alt,
+                    shift: binding.shift,
+                    extended: ext,
+                  };
+                }
+                if (s.type === "key_down" || s.type === "key_up") {
+                  return { ...s, vk: binding.vk, label: bareLabel, extended: ext };
+                }
+                return s;
+              });
               return { ...m, steps };
             });
             return { ...p, macro_config: { ...p.macro_config, macros } };
@@ -304,7 +322,7 @@ function MainWindow() {
                 const macros = p.macro_config.macros.map((m) => {
                   if (m.id !== p.macro_config.active_macro_id) return m;
                   const steps = m.steps.map((s) =>
-                    s.id === target.stepId && s.type === "mouse_click"
+                    s.id === target.stepId && (s.type === "mouse_click" || s.type === "mouse_move")
                       ? { ...s, x: pt.x, y: pt.y }
                       : s
                   );
@@ -383,12 +401,39 @@ function MainWindow() {
   }, [cancelCapture, persistStore]);
 
   const handleStopMacroRecord = useCallback(() => {
-    if (telemetry.record_countdown_secs !== null && telemetry.record_countdown_secs > 0) {
-      void bridge.cancelMacroCountdown();
-    } else {
-      void bridge.stopMacroRecording();
+    // Always call stopMacroRecording (it atomically cancels countdown AND stops recording).
+    void bridge.stopMacroRecording();
+  }, []);
+
+  // DOM keydown fallback so pressing the stop key (or F9) while Cadence is focused ALWAYS stops recording/countdown.
+  useEffect(() => {
+    const busy =
+      telemetry.macro_recording ||
+      (telemetry.record_countdown_secs !== null && telemetry.record_countdown_secs > 0);
+    if (!busy) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.repeat) return;
+      const mapped = domEventToLayoutVk(e);
+      if (!mapped) return;
+      const recHk = activeProfile.macro_config.record_hotkey;
+      const targetVk = recHk && !recHk.is_mouse ? recHk.vk : 0x78;
+      const modsOk =
+        !recHk || recHk.is_mouse || (!recHk.ctrl && !recHk.alt && !recHk.shift)
+          ? true
+          : e.ctrlKey === recHk.ctrl && e.altKey === recHk.alt && e.shiftKey === recHk.shift;
+      if (mapped.vk === targetVk && modsOk) {
+        e.preventDefault();
+        handleStopMacroRecord();
+      }
     }
-  }, [telemetry.record_countdown_secs]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [
+    telemetry.macro_recording,
+    telemetry.record_countdown_secs,
+    activeProfile.macro_config.record_hotkey,
+    handleStopMacroRecord,
+  ]);
 
   const updateActiveProfile = useCallback(
     (updater: (p: typeof activeProfile) => typeof activeProfile) => {

@@ -85,6 +85,34 @@ export function domEventToVk(e: KeyboardEvent): { vk: number; label: string } | 
   return null;
 }
 
+export function isExtendedVk(vk: number): boolean {
+  return (
+    (vk >= 0x21 && vk <= 0x28) ||
+    vk === 0x2d ||
+    vk === 0x2e ||
+    (vk >= 0x5b && vk <= 0x5d) ||
+    vk === 0x6f ||
+    vk === 0x90 ||
+    vk === 0xa3 ||
+    vk === 0xa5
+  );
+}
+
+/**
+ * Layout-aware VK resolver for printable A-Z / 0-9 keys (supports AZERTY/QWERTZ/etc.),
+ * falling back to physical `e.code` for function, navigation, and modifier keys.
+ */
+export function domEventToLayoutVk(e: KeyboardEvent): { vk: number; label: string } | null {
+  if (e.key && e.key.length === 1) {
+    const up = e.key.toUpperCase();
+    const code = up.charCodeAt(0);
+    if ((code >= 0x41 && code <= 0x5a) || (code >= 0x30 && code <= 0x39)) {
+      return { vk: code, label: up };
+    }
+  }
+  return domEventToVk(e);
+}
+
 export function isModifierCode(code: string): boolean {
   return (
     code === "ShiftLeft" ||

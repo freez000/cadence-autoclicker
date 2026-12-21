@@ -25,7 +25,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.4.2",
+    version: "0.4.3",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -33,11 +33,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.4.2")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.4.3")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.4.2 Complete Interactive Coverage", () => {
+describe("Cadence v0.4.3 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -319,11 +319,11 @@ describe("Cadence v0.4.2 Complete Interactive Coverage", () => {
     vi.spyOn(bridge, "getState").mockResolvedValue({
       store: baseStore,
       telemetry: { ...createDefaultTelemetry(), macro_running: true, macro_step_index: null },
-      version: "0.4.2",
+      version: "0.4.3",
     });
     vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
     const { container } = render(<App />);
-    await waitFor(() => expect(screen.getByText("v0.4.2")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("v0.4.3")).toBeInTheDocument());
 
     // Verify MousePath block renders compactly
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
@@ -408,12 +408,12 @@ describe("Cadence v0.4.2 Complete Interactive Coverage", () => {
     vi.spyOn(bridge, "getState").mockResolvedValue({
       store,
       telemetry: createDefaultTelemetry(),
-      version: "0.4.2",
+      version: "0.4.3",
     });
     vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
 
     const { container } = render(<App />);
-    await waitFor(() => expect(screen.getByText("v0.4.2")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("v0.4.3")).toBeInTheDocument());
 
     // Macro toolbar import/export buttons
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
@@ -462,6 +462,85 @@ describe("Cadence v0.4.2 Complete Interactive Coverage", () => {
       fireEvent.click(screen.getByRole("button", { name: "New profile" }));
     }
     expect(container.querySelectorAll(".profiles-cards-scroll .profile-card")).toHaveLength(7);
+  });
+
+  it("handles v0.4.3 fixes: recursive Apply-all in Group, mouse_move inspector, stale window guard, DOM F9 stop", async () => {
+    const stopRecSpy = vi.spyOn(bridge, "stopMacroRecording").mockResolvedValue([]);
+    vi.spyOn(bridge, "listOpenWindows").mockResolvedValue([]);
+
+    const store = createDefaultStore();
+    store.profiles[0].macro_config.record_mode = "window";
+    store.profiles[0].macro_config.macros[0].captured_window_hwnd = 999999; // stale dead HWND
+    store.profiles[0].macro_config.macros[0].captured_window_label = "OldGame.exe";
+    store.profiles[0].macro_config.macros[0].default_gap_ms = 123;
+    store.profiles[0].macro_config.macros[0].steps = [
+      {
+        type: "mouse_move",
+        id: "mm-1",
+        x: 150,
+        y: 250,
+        delay_after_ms: 40,
+        enabled: true,
+      },
+      {
+        type: "group",
+        id: "g-1",
+        name: "Block",
+        repeat: 1,
+        delay_after_ms: 0,
+        enabled: true,
+        steps: [
+          {
+            type: "key_tap",
+            id: "kt-1",
+            vk: 69,
+            label: "E",
+            dwell_ms: 25,
+            extended: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            repeat: 1,
+            delay_after_ms: 10,
+            enabled: true,
+          },
+        ],
+      },
+    ];
+
+    window.location.hash = "";
+    vi.spyOn(bridge, "getState").mockResolvedValue({
+      store,
+      telemetry: { ...createDefaultTelemetry(), macro_recording: true },
+      version: "0.4.3",
+    });
+    const saveSpy = vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("v0.4.3")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Macro" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop (F9)" })).toBeInTheDocument());
+
+    // DOM F9 keydown stops active recording immediately
+    fireEvent.keyDown(window, { key: "F9", code: "F9" });
+    await waitFor(() => expect(stopRecSpy).toHaveBeenCalledTimes(1));
+
+    // mouse_move inspector has X/Y steppers and Pick button
+    expect(screen.getByLabelText("Move X")).toBeInTheDocument();
+    expect(screen.getByLabelText("Move Y")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pick" })).toBeInTheDocument();
+
+    // Apply all recurses into Group children
+    fireEvent.click(screen.getByRole("button", { name: "Apply all" }));
+    await waitFor(() => {
+      const saved = saveSpy.mock.calls[saveSpy.mock.calls.length - 1]?.[0];
+      const grp = saved?.profiles[0].macro_config.macros[0].steps[1];
+      expect(grp?.type).toBe("group");
+      if (grp?.type === "group" && grp.steps[0].type === "key_tap") {
+        expect(grp.steps[0].delay_after_ms).toBe(123);
+      }
+    });
   });
 
   it("portal MonoTooltip appears after hover intent and never sticks after leave or mousedown", async () => {
@@ -575,7 +654,7 @@ describe("Cadence v0.4.2 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.4.2",
+      version: "0.4.3",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();

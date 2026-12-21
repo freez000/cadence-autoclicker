@@ -5,7 +5,6 @@ import {
   useState,
 } from "react";
 import {
-  AppWindow,
   ArrowDown,
   ArrowUp,
   Check,
@@ -32,7 +31,7 @@ import {
 } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
-import { domEventToVk } from "../lib/vkMap";
+import { domEventToLayoutVk, isExtendedVk } from "../lib/vkMap";
 import type {
   ClickKind,
   MacroProfileConfig,
@@ -261,10 +260,10 @@ export function MacroTab({
     });
   }
 
-  // Record sub-menu popover state
+  // Record sub-menu popover state (mode persisted in config.record_mode)
   const [recMenuOpen, setRecMenuOpen] = useState(false);
-  const [recMode, setRecMode] = useState<MacroRecordMode>("live");
   const [recTargetHwnd, setRecTargetHwnd] = useState<number | null>(null);
+  const [blockNameDraft, setBlockNameDraft] = useState<string>("");
   const recWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Live-moving pointer-event drag-and-drop state (block physically follows cursor)
@@ -284,11 +283,37 @@ export function MacroTab({
     };
   }, []);
 
+  const recMode: MacroRecordMode = config.record_mode ?? "live";
   const activeMacro =
     config.macros.find((m) => m.id === config.active_macro_id) ?? config.macros[0];
   const displaySteps = dragPreviewSteps ?? activeMacro.steps;
   const selectedStep =
     activeMacro.steps.find((s) => s.id === selectedStepId) ?? activeMacro.steps[0] ?? null;
+
+  // Resolve target window strictly against LIVE windows (ignore stale/dead HWNDs).
+  const liveRecWin =
+    (recTargetHwnd ? windows.find((w) => w.hwnd === recTargetHwnd) : undefined) ??
+    (activeMacro.captured_window_hwnd
+      ? windows.find((w) => w.hwnd === activeMacro.captured_window_hwnd)
+      : undefined) ??
+    (activeMacro.captured_window_label
+      ? windows.find(
+          (w) =>
+            (w.process_name && w.process_name === activeMacro.captured_window_label) ||
+            w.title === activeMacro.captured_window_label
+        )
+      : undefined) ??
+    null;
+
+  useEffect(() => {
+    setRecTargetHwnd(activeMacro.captured_window_hwnd ?? null);
+  }, [activeMacro.id]);
+
+  useEffect(() => {
+    if (selectedStep && selectedStep.type === "group") {
+      setBlockNameDraft(selectedStep.name);
+    }
+  }, [selectedStep?.id, selectedStep?.type === "group" ? selectedStep.name : ""]);
 
   const isCountingDown =
     telemetry.record_countdown_secs !== null && telemetry.record_countdown_secs > 0;
@@ -403,7 +428,7 @@ export function MacroTab({
     if (e.key === "Control" || e.key === "Alt" || e.key === "Shift" || e.key === "Meta") {
       return;
     }
-    const mapped = domEventToVk(e.nativeEvent);
+    const mapped = domEventToLayoutVk(e.nativeEvent);
     if (!mapped) return;
     e.preventDefault();
     const isCtrl = e.ctrlKey && mapped.vk !== 0x11 && mapped.vk !== 0xa2 && mapped.vk !== 0xa3;
@@ -415,7 +440,7 @@ export function MacroTab({
       vk: mapped.vk,
       label: mapped.label,
       dwell_ms: 25,
-      extended: false,
+      extended: isExtendedVk(mapped.vk),
       ctrl: isCtrl,
       alt: isAlt,
       shift: isShift,
@@ -428,9 +453,16 @@ export function MacroTab({
 
   function applyGapToAll() {
     const gap = Math.max(0, Math.min(60_000, activeMacro.default_gap_ms));
+    const apply = (s: MacroStep): MacroStep => {
+      if (s.type === "delay") return s;
+      if (s.type === "group") {
+        return { ...s, steps: s.steps.map(apply) };
+      }
+      return { ...s, delay_after_ms: gap };
+    };
     updateActiveMacro((m) => ({
       ...m,
-      steps: m.steps.map((s) => (s.type === "delay" ? s : { ...s, delay_after_ms: gap })),
+      steps: m.steps.map(apply),
     }));
   }
 
@@ -555,7 +587,19 @@ export function MacroTab({
     if (!target) return;
     let expanded: MacroStep[] = [];
     if (target.type === "group") {
-      expanded = target.steps.map(retagClonedStep);
+      expanded = target.steps.map((c) => {
+        const cloned = retagClonedStep(c);
+        return target.enabled ? cloned : { ...cloned, enabled: false };
+      });
+      if (expanded.length > 0 && target.delay_after_ms > 0) {
+        const last = expanded[expanded.length - 1];
+        if (last.type !== "delay") {
+          expanded[expanded.length - 1] = {
+            ...last,
+            delay_after_ms: Math.min(600_000, last.delay_after_ms + target.delay_after_ms),
+          };
+        }
+      }
     } else if (target.type === "mouse_path") {
       if (target.points.length === 0) {
         deleteStep(target.id);
@@ -627,11 +671,11 @@ export function MacroTab({
   function deleteGroupChild(groupId: string, childIdx: number) {
     updateActiveMacro((m) => ({
       ...m,
-      steps: m.steps.map((s) =>
-        s.id === groupId && s.type === "group"
-          ? { ...s, steps: s.steps.filter((_, i) => i !== childIdx) }
-          : s
-      ),
+      steps: m.steps.flatMap((s) => {
+        if (s.id !== groupId || s.type !== "group") return [s];
+        const nextSteps = s.steps.filter((_, i) => i !== childIdx);
+        return nextSteps.length === 0 ? [] : [{ ...s, steps: nextSteps }];
+      }),
     }));
   }
 
@@ -642,22 +686,21 @@ export function MacroTab({
   ) {
     updateActiveMacro((m) => ({
       ...m,
-      steps: m.steps.map((s) => {
-        if (s.id !== ownerStepId) return s;
+      steps: m.steps.flatMap((s) => {
+        if (s.id !== ownerStepId) return [s];
         if (groupChildIdx === null && s.type === "mouse_path") {
-          return { ...s, points: s.points.filter((_, i) => i !== pointIdx) };
+          const nextPts = s.points.filter((_, i) => i !== pointIdx);
+          return nextPts.length === 0 ? [] : [{ ...s, points: nextPts }];
         }
         if (groupChildIdx !== null && s.type === "group") {
-          return {
-            ...s,
-            steps: s.steps.map((c, ci) =>
-              ci === groupChildIdx && c.type === "mouse_path"
-                ? { ...c, points: c.points.filter((_, i) => i !== pointIdx) }
-                : c
-            ),
-          };
+          const nextSteps = s.steps.flatMap((c, ci) => {
+            if (ci !== groupChildIdx || c.type !== "mouse_path") return [c];
+            const nextPts = c.points.filter((_, i) => i !== pointIdx);
+            return nextPts.length === 0 ? [] : [{ ...c, points: nextPts }];
+          });
+          return nextSteps.length === 0 ? [] : [{ ...s, steps: nextSteps }];
         }
-        return s;
+        return [s];
       }),
     }));
   }
@@ -696,17 +739,17 @@ export function MacroTab({
   }
 
   function launchRecording() {
-    const selectedWin =
-      recMode === "window" ? windows.find((w) => w.hwnd === recTargetHwnd) ?? null : null;
-    const targetHwnd = selectedWin ? selectedWin.hwnd : recTargetHwnd;
-    const targetLabel = selectedWin
-      ? selectedWin.process_name || selectedWin.title
-      : activeMacro.captured_window_label;
+    if (recMode === "window" && !liveRecWin) return;
+    const targetHwnd = recMode === "window" && liveRecWin ? liveRecWin.hwnd : null;
+    const targetLabel =
+      recMode === "window" && liveRecWin ? liveRecWin.process_name || liveRecWin.title : null;
     setRecMenuOpen(false);
+    // Release keyboard focus from the popover button so Space/Enter cannot re-click it during Live Capture.
+    (document.activeElement as HTMLElement | null)?.blur?.();
     onStartRecordSession({
       mode: recMode,
-      target_hwnd: recMode === "window" ? targetHwnd : null,
-      target_label: recMode === "window" ? targetLabel : null,
+      target_hwnd: targetHwnd,
+      target_label: targetLabel,
       countdown_secs: config.record_countdown_secs,
       record_delays: config.record_delays,
       record_mouse_moves: config.record_mouse_moves,
@@ -887,7 +930,7 @@ export function MacroTab({
                     className="seg-btn"
                     style={{ flex: 1 }}
                     data-active={recMode === "live"}
-                    onClick={() => setRecMode("live")}
+                    onClick={() => onChange({ ...config, record_mode: "live" })}
                   >
                     {strings.recordLive}
                   </button>
@@ -897,7 +940,7 @@ export function MacroTab({
                     style={{ flex: 1 }}
                     data-active={recMode === "window"}
                     onClick={() => {
-                      setRecMode("window");
+                      onChange({ ...config, record_mode: "window" });
                       onRefreshWindows();
                     }}
                   >
@@ -913,7 +956,7 @@ export function MacroTab({
                       maxWidth={228}
                       ariaLabel={strings.selectGameWindow}
                       placeholder={strings.selectGameWindow}
-                      value={recTargetHwnd ? String(recTargetHwnd) : ""}
+                      value={liveRecWin ? String(liveRecWin.hwnd) : ""}
                       options={windows.map((w) => ({
                         value: String(w.hwnd),
                         label: w.title,
@@ -1014,7 +1057,7 @@ export function MacroTab({
                 <button
                   type="button"
                   className="btn btn-sm btn-record-start"
-                  disabled={recMode === "window" && !recTargetHwnd}
+                  disabled={recMode === "window" && !liveRecWin}
                   onClick={launchRecording}
                 >
                   <CircleDot size={12} strokeWidth={2} />
@@ -1126,12 +1169,15 @@ export function MacroTab({
                 const isExpandable = step.type === "group" || step.type === "mouse_path";
                 const isExpanded = isExpandable && expandedIds.has(step.id);
                 return (
-                  <div key={step.id} className="macro-row-wrap">
+                  <div
+                    key={step.id}
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(step.id, el);
+                      else rowRefs.current.delete(step.id);
+                    }}
+                    className="macro-row-wrap"
+                  >
                     <div
-                      ref={(el) => {
-                        if (el) rowRefs.current.set(step.id, el);
-                        else rowRefs.current.delete(step.id);
-                      }}
                       className="macro-row"
                       data-selected={isSelected}
                       data-executing={isExecuting}
@@ -1831,8 +1877,21 @@ export function MacroTab({
                     className="input"
                     style={{ width: 132, height: 25, fontSize: 11.5 }}
                     aria-label={strings.blockName}
-                    value={selectedStep.name}
-                    onChange={(e) => updateStep({ ...selectedStep, name: e.target.value })}
+                    value={blockNameDraft}
+                    onChange={(e) => setBlockNameDraft(e.target.value)}
+                    onBlur={() => {
+                      const trimmed = blockNameDraft.trim();
+                      if (trimmed && trimmed !== selectedStep.name) {
+                        updateStep({ ...selectedStep, name: trimmed });
+                      } else {
+                        setBlockNameDraft(selectedStep.name);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
                   />
                 </div>
                 <div className="row">
@@ -1885,17 +1944,80 @@ export function MacroTab({
                   </button>
                 </div>
               </>
+            ) : selectedStep.type === "mouse_move" ? (
+              <>
+                <div className="row" style={{ gap: 6 }}>
+                  <MonoStepper
+                    ariaLabel="Move X"
+                    unit="X"
+                    min={-10000}
+                    max={20000}
+                    step={10}
+                    width={116}
+                    value={selectedStep.x}
+                    onChange={(x) => updateStep({ ...selectedStep, x })}
+                  />
+                  <MonoStepper
+                    ariaLabel="Move Y"
+                    unit="Y"
+                    min={-10000}
+                    max={20000}
+                    step={10}
+                    width={116}
+                    value={selectedStep.y}
+                    onChange={(y) => updateStep({ ...selectedStep, y })}
+                  />
+                </div>
+                <div className="row" style={{ justifyContent: "flex-end" }}>
+                  <MonoTooltip text={strings.tipPick}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onStartPickStepPoint(selectedStep.id)}
+                    >
+                      <Crosshair size={12} strokeWidth={1.75} />
+                      <span>{strings.pickPoint}</span>
+                    </button>
+                  </MonoTooltip>
+                </div>
+                <div className="row">
+                  <span className="section-hint">Delay after</span>
+                  <MonoStepper
+                    ariaLabel="Step delay after ms"
+                    min={0}
+                    max={600000}
+                    unit="MS"
+                    width={116}
+                    value={selectedStep.delay_after_ms}
+                    onChange={(delay_after_ms) => updateStep({ ...selectedStep, delay_after_ms })}
+                  />
+                </div>
+              </>
             ) : selectedStep.type === "key_down" || selectedStep.type === "key_up" ? (
-              <div className="row">
-                <span className="section-hint">Key</span>
-                <button
-                  type="button"
-                  className="keycap-pill"
-                  onClick={() => onStartCaptureStepKey(selectedStep.id)}
-                >
-                  {selectedStep.label}
-                </button>
-              </div>
+              <>
+                <div className="row">
+                  <span className="section-hint">Key</span>
+                  <button
+                    type="button"
+                    className="keycap-pill"
+                    onClick={() => onStartCaptureStepKey(selectedStep.id)}
+                  >
+                    {selectedStep.label}
+                  </button>
+                </div>
+                <div className="row">
+                  <span className="section-hint">Delay after</span>
+                  <MonoStepper
+                    ariaLabel="Step delay after ms"
+                    min={0}
+                    max={600000}
+                    unit="MS"
+                    width={116}
+                    value={selectedStep.delay_after_ms}
+                    onChange={(delay_after_ms) => updateStep({ ...selectedStep, delay_after_ms })}
+                  />
+                </div>
+              </>
             ) : (
               <div className="section-hint">{stepSummary(selectedStep, strings).sub}</div>
             )}
@@ -1924,12 +2046,43 @@ export function MacroTab({
             </div>
 
             {activeMacro.replay_target === "background_window" && (
-              <div className="row">
-                <span className="section-hint">{strings.capturedFrom}</span>
-                <span className="macro-win-badge">
-                  <AppWindow size={10} strokeWidth={1.75} />
-                  <span>{activeMacro.captured_window_label ?? strings.noWindowCaptured}</span>
-                </span>
+              <div className="row" style={{ gap: 6 }}>
+                <MonoSelect
+                  compact
+                  minWidth={176}
+                  maxWidth={210}
+                  ariaLabel={strings.selectGameWindow}
+                  placeholder={activeMacro.captured_window_label ?? strings.noWindowCaptured}
+                  value={
+                    activeMacro.captured_window_hwnd &&
+                    windows.some((w) => w.hwnd === activeMacro.captured_window_hwnd)
+                      ? String(activeMacro.captured_window_hwnd)
+                      : ""
+                  }
+                  options={windows.map((w) => ({
+                    value: String(w.hwnd),
+                    label: w.title,
+                    sublabel: w.process_name || undefined,
+                  }))}
+                  onChange={(val) => {
+                    const hwnd = val ? Number(val) : null;
+                    const win = hwnd ? windows.find((w) => w.hwnd === hwnd) : undefined;
+                    updateActiveMacro((m) => ({
+                      ...m,
+                      captured_window_hwnd: hwnd,
+                      captured_window_label: win ? win.process_name || win.title : m.captured_window_label,
+                    }));
+                  }}
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 25, height: 25 }}
+                  aria-label={strings.refresh}
+                  onClick={onRefreshWindows}
+                >
+                  <RefreshCw size={11} strokeWidth={1.75} />
+                </button>
               </div>
             )}
 

@@ -1113,8 +1113,8 @@
 }
 
 .profile-card[data-active="true"] {
-  border-color: rgba(34, 197, 94, 0.55);
-  background: rgba(34, 197, 94, 0.06);
+  border-color: rgba(34, 197, 94, 0.72);
+  background: var(--bg-surface);
 }
 
 .profile-active-badge {

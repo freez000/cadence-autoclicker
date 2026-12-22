@@ -49,7 +49,9 @@ interface SettingsTabProps {
   onStartCaptureSlot: (slot: string) => void;
   onTestPulse: (kind: "mouse" | "key", code: string, vk: number | null) => void;
   pressedButton: MouseButtonKind | null;
+  pressedButtons?: readonly MouseButtonKind[];
   pressedVk: number | null;
+  pressedVks?: readonly number[];
   strings: I18nStrings;
 }
 
@@ -69,7 +71,9 @@ export function SettingsTab({
   onStartCaptureSlot,
   onTestPulse,
   pressedButton,
+  pressedButtons,
   pressedVk,
+  pressedVks,
   strings,
 }: SettingsTabProps) {
   const [section, setSection] = useState<SettingsSection>("motion");
@@ -544,7 +548,7 @@ export function SettingsTab({
                         key={k.vk}
                         type="button"
                         className="key-well"
-                        data-pressed={pressedVk === k.vk}
+                        data-pressed={pressedVk === k.vk || Boolean(pressedVks?.includes(k.vk))}
                         onClick={() => onTestPulse("key", k.label, k.vk)}
                       >
                         <span className="key-skirt" aria-hidden="true" />
@@ -562,7 +566,7 @@ export function SettingsTab({
                   type="button"
                   className="key-well"
                   style={{ width: 76, height: 38 }}
-                  data-pressed={pressedButton === "left"}
+                  data-pressed={pressedButton === "left" || Boolean(pressedButtons?.includes("left"))}
                   onClick={() => onTestPulse("mouse", "left", null)}
                 >
                   <span className="key-skirt" aria-hidden="true" />

@@ -25,7 +25,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.4.3",
+    version: "0.4.4",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -33,11 +33,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.4.3")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.4.4")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.4.3 Complete Interactive Coverage", () => {
+describe("Cadence v0.4.4 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -654,11 +654,54 @@ describe("Cadence v0.4.3 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.4.3",
+      version: "0.4.4",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();
     expect(screen.getByText("15.0 CPS")).toBeInTheDocument();
     hud.unmount();
+  });
+
+  it("keeps 3D mouse buttons pressed while held past 300ms, supports multi-button hold, releases on mouseup, and clears on blur", async () => {
+    await renderMainReady();
+    vi.useFakeTimers();
+
+    const lmb = screen.getByRole("button", { name: "Left Mouse Button" });
+    const rmb = screen.getByRole("button", { name: "Right Mouse Button" });
+    const mmb = screen.getByRole("button", { name: "Middle Mouse Button" });
+
+    // Hold LMB + RMB + MMB simultaneously
+    act(() => {
+      window.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("mousedown", { button: 2, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("mousedown", { button: 1, bubbles: true }));
+    });
+    expect(lmb).toHaveAttribute("data-pressed", "true");
+    expect(rmb).toHaveAttribute("data-pressed", "true");
+    expect(mmb).toHaveAttribute("data-pressed", "true");
+
+    // Advance well past the old 115ms transient pulse timeout
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(lmb).toHaveAttribute("data-pressed", "true");
+    expect(rmb).toHaveAttribute("data-pressed", "true");
+    expect(mmb).toHaveAttribute("data-pressed", "true");
+
+    // Release only RMB -> LMB and MMB remain pressed
+    act(() => {
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 2, bubbles: true }));
+    });
+    expect(rmb).toHaveAttribute("data-pressed", "false");
+    expect(lmb).toHaveAttribute("data-pressed", "true");
+    expect(mmb).toHaveAttribute("data-pressed", "true");
+
+    // Window blur clears all remaining held buttons
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(lmb).toHaveAttribute("data-pressed", "false");
+    expect(rmb).toHaveAttribute("data-pressed", "false");
+    expect(mmb).toHaveAttribute("data-pressed", "false");
   });
 });

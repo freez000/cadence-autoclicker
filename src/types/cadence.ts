@@ -281,6 +281,7 @@ export interface InputPulse {
   kind: "mouse" | "key";
   code: string;
   vk: number | null;
+  pressed?: boolean | null;
 }
 
 export interface FullAppState {

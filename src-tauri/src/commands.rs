@@ -98,7 +98,12 @@ pub async fn stop_all(rt: State<'_, Arc<CadenceRuntime>>) -> Result<TelemetrySna
 pub fn test_pulse(kind: String, code: String, vk: Option<u16>, rt: State<'_, Arc<CadenceRuntime>>) {
     let _ = rt.app.emit(
         "cadence:pulse",
-        crate::models::InputPulse { kind, code, vk },
+        crate::models::InputPulse {
+            kind,
+            code,
+            vk,
+            pressed: None,
+        },
     );
 }
 

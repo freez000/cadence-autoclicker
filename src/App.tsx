@@ -109,13 +109,15 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.4.3");
+  const [version, setVersion] = useState("0.4.4");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
   const [conflictLabel, setConflictLabel] = useState<string | null>(null);
-  const [pressedButton, setPressedButton] = useState<MouseButtonKind | null>(null);
-  const [pressedVk, setPressedVk] = useState<number | null>(null);
+  const [pulsedButton, setPulsedButton] = useState<MouseButtonKind | null>(null);
+  const [pulsedVk, setPulsedVk] = useState<number | null>(null);
+  const [heldButtons, setHeldButtons] = useState<MouseButtonKind[]>([]);
+  const [heldVks, setHeldVks] = useState<number[]>([]);
   const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
     x: 0,
@@ -160,15 +162,57 @@ function MainWindow() {
     if (kind === "mouse") {
       const btn: MouseButtonKind =
         code === "right" ? "right" : code === "middle" ? "middle" : "left";
-      setPressedButton(btn);
+      setPulsedButton(btn);
       if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
-      mousePulseTimer.current = window.setTimeout(() => setPressedButton(null), 115);
+      mousePulseTimer.current = window.setTimeout(() => setPulsedButton(null), 115);
     } else if (vk !== null) {
-      setPressedVk(vk);
+      setPulsedVk(vk);
       if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
-      keyPulseTimer.current = window.setTimeout(() => setPressedVk(null), 115);
+      keyPulseTimer.current = window.setTimeout(() => setPulsedVk(null), 115);
     }
   }, []);
+
+  const setMouseHeld = useCallback((btn: MouseButtonKind, isDown: boolean) => {
+    if (isDown && storeRef.current.ui.anim_preset === "off") return;
+    setHeldButtons((prev) => {
+      const has = prev.includes(btn);
+      if (isDown) return has ? prev : [...prev, btn];
+      return has ? prev.filter((x) => x !== btn) : prev;
+    });
+  }, []);
+
+  const setKeyHeld = useCallback((vk: number, isDown: boolean) => {
+    if (isDown && storeRef.current.ui.anim_preset === "off") return;
+    setHeldVks((prev) => {
+      const has = prev.includes(vk);
+      if (isDown) return has ? prev : [...prev, vk];
+      return has ? prev.filter((x) => x !== vk) : prev;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (store.ui.anim_preset === "off") {
+      if (mousePulseTimer.current) {
+        window.clearTimeout(mousePulseTimer.current);
+        mousePulseTimer.current = null;
+      }
+      if (keyPulseTimer.current) {
+        window.clearTimeout(keyPulseTimer.current);
+        keyPulseTimer.current = null;
+      }
+      setHeldButtons([]);
+      setHeldVks([]);
+      setPulsedButton(null);
+      setPulsedVk(null);
+    }
+  }, [store.ui.anim_preset]);
+
+  useEffect(() => {
+    if (!store.ui.live_gui_preview) {
+      setHeldButtons([]);
+      setHeldVks([]);
+    }
+  }, [store.ui.live_gui_preview]);
 
   const applyCapturedBinding = useCallback(
     (binding: HotkeyBinding) => {
@@ -239,8 +283,15 @@ function MainWindow() {
     [persistStore]
   );
 
-  // Block F11 / Alt+Enter fullscreen + optionally animate pressed keys live inside the GUI.
+  // Block F11 / Alt+Enter fullscreen + optionally animate pressed keys/buttons live while held inside the GUI.
   useEffect(() => {
+    function mouseButtonFromDom(button: number): MouseButtonKind | null {
+      if (button === 0) return "left";
+      if (button === 1) return "middle";
+      if (button === 2) return "right";
+      return null;
+    }
+
     function onGlobalKeyDown(e: KeyboardEvent) {
       if (e.key === "F11" || (e.altKey && e.key === "Enter")) {
         e.preventDefault();
@@ -249,26 +300,61 @@ function MainWindow() {
       }
       if (captureRef.current.mode !== "none") return;
       if (!storeRef.current.ui.live_gui_preview) return;
+      if (storeRef.current.ui.anim_preset === "off") return;
       const mapped = domEventToVk(e);
       if (mapped) {
-        triggerVisualPulse("key", mapped.label, mapped.vk);
+        setKeyHeld(mapped.vk, true);
+      }
+    }
+
+    function onGlobalKeyUp(e: KeyboardEvent) {
+      const mapped = domEventToVk(e);
+      if (mapped) {
+        setKeyHeld(mapped.vk, false);
       }
     }
 
     function onGlobalMouseDown(e: MouseEvent) {
       if (captureRef.current.mode !== "none") return;
       if (!storeRef.current.ui.live_gui_preview) return;
-      const code = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
-      triggerVisualPulse("mouse", code, null);
+      if (storeRef.current.ui.anim_preset === "off") return;
+      const btn = mouseButtonFromDom(e.button);
+      if (btn) {
+        setMouseHeld(btn, true);
+      }
+    }
+
+    function onGlobalMouseUp(e: MouseEvent) {
+      const btn = mouseButtonFromDom(e.button);
+      if (btn) {
+        setMouseHeld(btn, false);
+      }
+    }
+
+    function clearAllHeld() {
+      setHeldButtons([]);
+      setHeldVks([]);
+    }
+
+    function onVisibilityChange() {
+      if (document.hidden) clearAllHeld();
     }
 
     window.addEventListener("keydown", onGlobalKeyDown, { capture: true });
+    window.addEventListener("keyup", onGlobalKeyUp, { capture: true });
     window.addEventListener("mousedown", onGlobalMouseDown, { capture: true });
+    window.addEventListener("mouseup", onGlobalMouseUp, { capture: true });
+    window.addEventListener("blur", clearAllHeld);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
+      window.removeEventListener("keyup", onGlobalKeyUp, { capture: true });
       window.removeEventListener("mousedown", onGlobalMouseDown, { capture: true });
+      window.removeEventListener("mouseup", onGlobalMouseUp, { capture: true });
+      window.removeEventListener("blur", clearAllHeld);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [triggerVisualPulse]);
+  }, [setKeyHeld, setMouseHeld]);
 
   useEffect(() => {
     let cancelled = false;
@@ -287,10 +373,50 @@ function MainWindow() {
           if (!cancelled) setTelemetry(snap);
         }),
         bridge.onPulse((p) => {
-          if (!cancelled) triggerVisualPulse(p.kind, p.code, p.vk);
+          if (cancelled) return;
+          if (p.pressed === true) {
+            if (p.kind === "mouse") {
+              const btn: MouseButtonKind =
+                p.code === "right" ? "right" : p.code === "middle" ? "middle" : "left";
+              setMouseHeld(btn, true);
+            } else if (p.vk !== null) {
+              setKeyHeld(p.vk, true);
+            }
+          } else if (p.pressed === false) {
+            if (p.kind === "mouse") {
+              const btn: MouseButtonKind =
+                p.code === "right" ? "right" : p.code === "middle" ? "middle" : "left";
+              setMouseHeld(btn, false);
+            } else if (p.vk !== null) {
+              setKeyHeld(p.vk, false);
+            }
+          } else {
+            triggerVisualPulse(p.kind, p.code, p.vk);
+          }
         }),
         bridge.onLiveInput((p) => {
-          if (!cancelled && storeRef.current.ui.live_gui_preview) {
+          if (cancelled) return;
+          // Always process releases even if live_gui_preview was toggled off mid-hold.
+          if (p.pressed === false) {
+            if (p.kind === "mouse") {
+              const btn: MouseButtonKind =
+                p.code === "right" ? "right" : p.code === "middle" ? "middle" : "left";
+              setMouseHeld(btn, false);
+            } else if (p.vk !== null) {
+              setKeyHeld(p.vk, false);
+            }
+            return;
+          }
+          if (!storeRef.current.ui.live_gui_preview) return;
+          if (p.pressed === true) {
+            if (p.kind === "mouse") {
+              const btn: MouseButtonKind =
+                p.code === "right" ? "right" : p.code === "middle" ? "middle" : "left";
+              setMouseHeld(btn, true);
+            } else if (p.vk !== null) {
+              setKeyHeld(p.vk, true);
+            }
+          } else {
             triggerVisualPulse(p.kind, p.code, p.vk);
           }
         }),
@@ -377,7 +503,7 @@ function MainWindow() {
       if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
       if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
     };
-  }, [applyCapturedBinding, persistStore, triggerVisualPulse]);
+  }, [applyCapturedBinding, persistStore, setKeyHeld, setMouseHeld, triggerVisualPulse]);
 
   const startCapture = useCallback((req: CaptureRequest) => {
     setConflictLabel(null);
@@ -558,6 +684,15 @@ function MainWindow() {
     },
   ];
 
+  const activeMouseButtons: MouseButtonKind[] =
+    pulsedButton && !heldButtons.includes(pulsedButton)
+      ? [...heldButtons, pulsedButton]
+      : heldButtons;
+  const activePressedButton: MouseButtonKind | null = activeMouseButtons[0] ?? null;
+  const activePressedVks: number[] =
+    pulsedVk !== null && !heldVks.includes(pulsedVk) ? [...heldVks, pulsedVk] : heldVks;
+  const activePressedVk: number | null = activePressedVks[0] ?? null;
+
   return (
     <div
       className="app-shell"
@@ -609,7 +744,8 @@ function MainWindow() {
             animPreset={store.ui.anim_preset}
             animIntensity={store.ui.anim_intensity}
             animSpeed={store.ui.anim_speed}
-            pressedButton={pressedButton}
+            pressedButton={activePressedButton}
+            pressedButtons={activeMouseButtons}
             onChange={(mouse) => updateActiveProfile((p) => ({ ...p, mouse }))}
             onToggle3dMouse={() =>
               persistStore({
@@ -640,7 +776,8 @@ function MainWindow() {
             animPreset={store.ui.anim_preset}
             animIntensity={store.ui.anim_intensity}
             animSpeed={store.ui.anim_speed}
-            pressedVk={pressedVk}
+            pressedVk={activePressedVk}
+            pressedVks={activePressedVks}
             onChange={(keyboard) => updateActiveProfile((p) => ({ ...p, keyboard }))}
             onToggle3dKeyboard={() =>
               persistStore({
@@ -734,8 +871,10 @@ function MainWindow() {
               triggerVisualPulse(kind, code, vk);
               void bridge.testPulse(kind, code, vk);
             }}
-            pressedButton={pressedButton}
-            pressedVk={pressedVk}
+            pressedButton={activePressedButton}
+            pressedButtons={activeMouseButtons}
+            pressedVk={activePressedVk}
+            pressedVks={activePressedVks}
             strings={strings}
           />
         )}

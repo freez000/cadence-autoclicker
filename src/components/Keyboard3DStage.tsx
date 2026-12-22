@@ -20,6 +20,7 @@ import type { AnimPreset } from "../types/cadence";
 interface Keyboard3DStageProps {
   selectedVk: number;
   pressedVk: number | null;
+  pressedVks?: readonly number[];
   animPreset: AnimPreset;
   animIntensity: number;
   animSpeed: number;
@@ -56,15 +57,17 @@ function KeycapButton({
   k,
   selectedVk,
   pressedVk,
+  pressedVks,
   onSelectKey,
 }: {
   k: KeycapDef;
   selectedVk: number;
   pressedVk: number | null;
+  pressedVks?: readonly number[];
   onSelectKey: (vk: number, label: string) => void;
 }) {
   const isSelected = selectedVk === k.vk && k.id !== "np-ent";
-  const isPressed = pressedVk === k.vk;
+  const isPressed = pressedVk === k.vk || Boolean(pressedVks?.includes(k.vk));
   const style: CSSProperties = {};
   if (k.units) style.gridColumn = `span ${k.units}`;
   if (k.gridCol) style.gridColumn = k.gridCol;
@@ -95,6 +98,7 @@ function KeycapButton({
 export function Keyboard3DStage({
   selectedVk,
   pressedVk,
+  pressedVks,
   animPreset,
   animIntensity,
   animSpeed,
@@ -123,6 +127,7 @@ export function Keyboard3DStage({
                 k={item}
                 selectedVk={selectedVk}
                 pressedVk={pressedVk}
+                pressedVks={pressedVks}
                 onSelectKey={onSelectKey}
               />
             )
@@ -137,6 +142,7 @@ export function Keyboard3DStage({
               k={k}
               selectedVk={selectedVk}
               pressedVk={pressedVk}
+              pressedVks={pressedVks}
               onSelectKey={onSelectKey}
             />
           ))}
@@ -155,6 +161,7 @@ export function Keyboard3DStage({
               k={k}
               selectedVk={selectedVk}
               pressedVk={pressedVk}
+              pressedVks={pressedVks}
               onSelectKey={onSelectKey}
             />
           ))}

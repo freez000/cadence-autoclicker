@@ -524,8 +524,21 @@
   border-color: #ffffff;
 }
 
+.stage-3d[data-anim-preset="pulse"] .mouse-trigger--wheel:active .mouse-wheel-drum,
+.stage-3d[data-anim-preset="pulse"] .mouse-trigger--wheel[data-pressed="true"] .mouse-wheel-drum {
+  transform: translate3d(0, 1.5px, 0);
+  border-color: #ffffff;
+}
+
 .stage-3d[data-anim-preset="flat"] .mouse-trigger:active .mouse-trigger-face,
 .stage-3d[data-anim-preset="flat"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face {
+  transform: none !important;
+  background: #ffffff;
+  border-color: #ffffff;
+}
+
+.stage-3d[data-anim-preset="flat"] .mouse-trigger--wheel:active .mouse-wheel-drum,
+.stage-3d[data-anim-preset="flat"] .mouse-trigger--wheel[data-pressed="true"] .mouse-wheel-drum {
   transform: none !important;
   background: #ffffff;
   border-color: #ffffff;
@@ -537,11 +550,15 @@
 }
 
 .stage-3d[data-anim-preset="off"] .mouse-trigger:active .mouse-trigger-face,
-.stage-3d[data-anim-preset="off"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face,
+.stage-3d[data-anim-preset="off"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face {
+  transform: none !important;
+  background: linear-gradient(180deg, rgba(42, 42, 42, 0.34) 0%, rgba(20, 20, 20, 0.12) 100%) !important;
+}
+
 .stage-3d[data-anim-preset="off"] .mouse-trigger--wheel:active .mouse-wheel-drum,
 .stage-3d[data-anim-preset="off"] .mouse-trigger--wheel[data-pressed="true"] .mouse-wheel-drum {
   transform: none !important;
-  background: linear-gradient(180deg, rgba(42, 42, 42, 0.34) 0%, rgba(20, 20, 20, 0.12) 100%) !important;
+  border-color: #2a2a2a !important;
 }
 
 /* Preview key row in Settings */

@@ -25,6 +25,7 @@ interface KeyboardTabProps {
   animIntensity: number;
   animSpeed: number;
   pressedVk: number | null;
+  pressedVks?: readonly number[];
   onChange: (next: KeyboardConfig) => void;
   onToggle3dKeyboard: () => void;
   onChangePreset: (preset: AnimPreset) => void;
@@ -43,6 +44,7 @@ export function KeyboardTab({
   animIntensity,
   animSpeed,
   pressedVk,
+  pressedVks,
   onChange,
   onToggle3dKeyboard,
   onChangePreset,
@@ -114,6 +116,7 @@ export function KeyboardTab({
           <Keyboard3DStage
             selectedVk={config.target_vk}
             pressedVk={pressedVk}
+            pressedVks={pressedVks}
             animPreset={animPreset}
             animIntensity={animIntensity}
             animSpeed={animSpeed}

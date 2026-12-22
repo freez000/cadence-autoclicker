@@ -416,6 +416,19 @@ impl CadenceRuntime {
                 kind: kind.to_string(),
                 code: code.to_string(),
                 vk,
+                pressed: None,
+            },
+        );
+    }
+
+    pub fn emit_hold_state(&self, kind: &str, code: &str, vk: Option<u16>, pressed: bool) {
+        let _ = self.app.emit(
+            "cadence:pulse",
+            InputPulse {
+                kind: kind.to_string(),
+                code: code.to_string(),
+                vk,
+                pressed: Some(pressed),
             },
         );
     }
@@ -618,32 +631,55 @@ impl CadenceRuntime {
             .unwrap_or_else(|p| p.into_inner())
             .ui
             .live_gui_preview;
-        if preview_enabled && own_focused && !capture_is_pick {
+        if preview_enabled && !capture_is_pick {
             match &event {
-                RawInputEvent::KeyDown { vk, .. } => {
+                RawInputEvent::KeyDown { vk, .. } if own_focused => {
                     let _ = self.app.emit(
                         "cadence:live-input",
                         InputPulse {
                             kind: "key".to_string(),
                             code: vk_to_label(*vk),
                             vk: Some(*vk),
+                            pressed: Some(true),
                         },
                     );
                 }
-                RawInputEvent::MouseDown { button_vk, .. } => {
-                    let code = match *button_vk {
-                        0x02 => "right",
-                        0x04 => "middle",
-                        _ => "left",
-                    };
+                RawInputEvent::KeyUp { vk, .. } => {
                     let _ = self.app.emit(
                         "cadence:live-input",
                         InputPulse {
-                            kind: "mouse".to_string(),
-                            code: code.to_string(),
-                            vk: None,
+                            kind: "key".to_string(),
+                            code: vk_to_label(*vk),
+                            vk: Some(*vk),
+                            pressed: Some(false),
                         },
                     );
+                }
+                RawInputEvent::MouseDown { button_vk, .. } if own_focused => {
+                    if let Some(code) = mouse_vk_to_code(*button_vk) {
+                        let _ = self.app.emit(
+                            "cadence:live-input",
+                            InputPulse {
+                                kind: "mouse".to_string(),
+                                code: code.to_string(),
+                                vk: None,
+                                pressed: Some(true),
+                            },
+                        );
+                    }
+                }
+                RawInputEvent::MouseUp { button_vk, .. } => {
+                    if let Some(code) = mouse_vk_to_code(*button_vk) {
+                        let _ = self.app.emit(
+                            "cadence:live-input",
+                            InputPulse {
+                                kind: "mouse".to_string(),
+                                code: code.to_string(),
+                                vk: None,
+                                pressed: Some(false),
+                            },
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -1293,7 +1329,16 @@ impl CadenceRuntime {
                                 None => false,
                             };
                             if !same_held {
-                                release_held_mouse(&injector, held_mouse.take());
+                                if let Some(prev_btn) =
+                                    release_held_mouse(&injector, held_mouse.take())
+                                {
+                                    rt.emit_hold_state(
+                                        "mouse",
+                                        mouse_button_to_code(prev_btn),
+                                        None,
+                                        false,
+                                    );
+                                }
                                 if use_bg_hold {
                                     if let PositionMode::Fixed { x, y } = cfg.position_mode {
                                         let target_root =
@@ -1316,6 +1361,12 @@ impl CadenceRuntime {
                                                     Ok(handle) => {
                                                         held_mouse =
                                                             Some(HeldMouse::Background(handle));
+                                                        rt.emit_hold_state(
+                                                            "mouse",
+                                                            mouse_button_to_code(cfg.button),
+                                                            None,
+                                                            true,
+                                                        );
                                                         TickOutcome::Executed
                                                     }
                                                     Err(
@@ -1344,6 +1395,12 @@ impl CadenceRuntime {
                                     );
                                     if out == TickOutcome::Executed {
                                         held_mouse = Some(HeldMouse::SendInput(cfg.button));
+                                        rt.emit_hold_state(
+                                            "mouse",
+                                            mouse_button_to_code(cfg.button),
+                                            None,
+                                            true,
+                                        );
                                     }
                                     out
                                 }
@@ -1361,12 +1418,30 @@ impl CadenceRuntime {
                                     ) {
                                         Ok(()) => TickOutcome::Executed,
                                         Err(g) => {
-                                            release_held_mouse(&injector, held_mouse.take());
+                                            if let Some(prev_btn) =
+                                                release_held_mouse(&injector, held_mouse.take())
+                                            {
+                                                rt.emit_hold_state(
+                                                    "mouse",
+                                                    mouse_button_to_code(prev_btn),
+                                                    None,
+                                                    false,
+                                                );
+                                            }
                                             TickOutcome::GuardBlocked(g)
                                         }
                                     }
                                 } else {
-                                    release_held_mouse(&injector, held_mouse.take());
+                                    if let Some(prev_btn) =
+                                        release_held_mouse(&injector, held_mouse.take())
+                                    {
+                                        rt.emit_hold_state(
+                                            "mouse",
+                                            mouse_button_to_code(prev_btn),
+                                            None,
+                                            false,
+                                        );
+                                    }
                                     TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost)
                                 }
                             } else {
@@ -1386,13 +1461,31 @@ impl CadenceRuntime {
                                 ) {
                                     Ok(()) => TickOutcome::Executed,
                                     Err(g) => {
-                                        release_held_mouse(&injector, held_mouse.take());
+                                        if let Some(prev_btn) =
+                                            release_held_mouse(&injector, held_mouse.take())
+                                        {
+                                            rt.emit_hold_state(
+                                                "mouse",
+                                                mouse_button_to_code(prev_btn),
+                                                None,
+                                                false,
+                                            );
+                                        }
                                         TickOutcome::GuardBlocked(g)
                                     }
                                 }
                             }
                         } else {
-                            release_held_mouse(&injector, held_mouse.take());
+                            if let Some(prev_btn) =
+                                release_held_mouse(&injector, held_mouse.take())
+                            {
+                                rt.emit_hold_state(
+                                    "mouse",
+                                    mouse_button_to_code(prev_btn),
+                                    None,
+                                    false,
+                                );
+                            }
                             let sig_sleep = Arc::clone(&sig_clone);
                             execute_mouse_tick(
                                 &cfg,
@@ -1458,7 +1551,9 @@ impl CadenceRuntime {
                 }
 
                 #[cfg(windows)]
-                release_held_mouse(&injector, held_mouse.take());
+                if let Some(prev_btn) = release_held_mouse(&injector, held_mouse.take()) {
+                    rt.emit_hold_state("mouse", mouse_button_to_code(prev_btn), None, false);
+                }
 
                 rt.counters.mouse_running.store(false, Ordering::Release);
                 rt.emit_telemetry(true);
@@ -1517,6 +1612,7 @@ impl CadenceRuntime {
                                         prev,
                                         crate::core::timing::is_extended_vk(prev),
                                     );
+                                    rt.emit_hold_state("key", &vk_to_label(prev), Some(prev), false);
                                 }
                                 let out = execute_keyboard_tick(
                                     &cfg,
@@ -1528,6 +1624,12 @@ impl CadenceRuntime {
                                 );
                                 if out == TickOutcome::Executed {
                                     held_vk = Some(cfg.target_vk);
+                                    rt.emit_hold_state(
+                                        "key",
+                                        &vk_to_label(cfg.target_vk),
+                                        Some(cfg.target_vk),
+                                        true,
+                                    );
                                 }
                                 out
                             } else {
@@ -1543,6 +1645,12 @@ impl CadenceRuntime {
                                                 prev,
                                                 crate::core::timing::is_extended_vk(prev),
                                             );
+                                            rt.emit_hold_state(
+                                                "key",
+                                                &vk_to_label(prev),
+                                                Some(prev),
+                                                false,
+                                            );
                                         }
                                         TickOutcome::GuardBlocked(g)
                                     }
@@ -1554,6 +1662,7 @@ impl CadenceRuntime {
                                     prev,
                                     crate::core::timing::is_extended_vk(prev),
                                 );
+                                rt.emit_hold_state("key", &vk_to_label(prev), Some(prev), false);
                             }
                             let sig_sleep = Arc::clone(&sig_clone);
                             execute_keyboard_tick(
@@ -1620,6 +1729,7 @@ impl CadenceRuntime {
                         prev,
                         crate::core::timing::is_extended_vk(prev),
                     );
+                    rt.emit_hold_state("key", &vk_to_label(prev), Some(prev), false);
                 }
 
                 rt.counters.keyboard_running.store(false, Ordering::Release);
@@ -1955,21 +2065,46 @@ impl CadenceRuntime {
     }
 }
 
+fn mouse_vk_to_code(button_vk: u16) -> Option<&'static str> {
+    match button_vk {
+        0x01 => Some("left"),
+        0x02 => Some("right"),
+        0x04 => Some("middle"),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn mouse_button_to_code(button: MouseButtonKind) -> &'static str {
+    match button {
+        MouseButtonKind::Left => "left",
+        MouseButtonKind::Right => "right",
+        MouseButtonKind::Middle => "middle",
+    }
+}
+
+#[cfg(windows)]
 enum HeldMouse {
     SendInput(MouseButtonKind),
     Background(BackgroundHoldHandle),
 }
 
 #[cfg(windows)]
-fn release_held_mouse(injector: &Win32InputInjector, held: Option<HeldMouse>) {
+fn release_held_mouse(
+    injector: &Win32InputInjector,
+    held: Option<HeldMouse>,
+) -> Option<MouseButtonKind> {
     match held {
         Some(HeldMouse::SendInput(btn)) => {
             let _ = injector.send_mouse_up(btn);
+            Some(btn)
         }
         Some(HeldMouse::Background(handle)) => {
+            let btn = handle.button;
             let _ = injector.post_background_mouse_up(handle);
+            Some(btn)
         }
-        None => {}
+        None => None,
     }
 }
 

@@ -27,6 +27,7 @@ interface AutoClickerTabProps {
   animIntensity: number;
   animSpeed: number;
   pressedButton: MouseButtonKind | null;
+  pressedButtons?: readonly MouseButtonKind[];
   onChange: (next: MouseConfig) => void;
   onToggle3dMouse: () => void;
   onChangePreset: (preset: AnimPreset) => void;
@@ -45,6 +46,7 @@ export function AutoClickerTab({
   animIntensity,
   animSpeed,
   pressedButton,
+  pressedButtons,
   onChange,
   onToggle3dMouse,
   onChangePreset,
@@ -491,6 +493,7 @@ export function AutoClickerTab({
           <Mouse3DStage
             selectedButton={config.button}
             pressedButton={pressedButton}
+            pressedButtons={pressedButtons}
             isRunning={telemetry.mouse_running}
             animPreset={animPreset}
             animIntensity={animIntensity}

@@ -92,6 +92,8 @@ pub struct InputPulse {
     pub kind: String,
     pub code: String,
     pub vk: Option<u16>,
+    #[serde(default)]
+    pub pressed: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

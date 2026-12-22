@@ -5,6 +5,7 @@ import type { AnimPreset, MouseButtonKind } from "../types/cadence";
 interface Mouse3DStageProps {
   selectedButton: MouseButtonKind;
   pressedButton: MouseButtonKind | null;
+  pressedButtons?: readonly MouseButtonKind[];
   isRunning: boolean;
   animPreset: AnimPreset;
   animIntensity: number;
@@ -16,6 +17,7 @@ interface Mouse3DStageProps {
 export function Mouse3DStage({
   selectedButton,
   pressedButton,
+  pressedButtons,
   isRunning,
   animPreset,
   animIntensity,
@@ -23,6 +25,8 @@ export function Mouse3DStage({
   mini = false,
   onSelectAndTest,
 }: Mouse3DStageProps) {
+  const isPressed = (btn: MouseButtonKind) =>
+    pressedButton === btn || Boolean(pressedButtons?.includes(btn));
   const stageStyle = {
     "--anim-intensity": String(animIntensity),
     "--anim-speed": String(animSpeed),
@@ -110,7 +114,7 @@ export function Mouse3DStage({
           type="button"
           className="mouse-trigger mouse-trigger--left"
           data-selected={selectedButton === "left"}
-          data-pressed={pressedButton === "left"}
+          data-pressed={isPressed("left")}
           aria-label="Left Mouse Button"
           aria-pressed={selectedButton === "left"}
           onClick={() => onSelectAndTest("left")}
@@ -125,7 +129,7 @@ export function Mouse3DStage({
           type="button"
           className="mouse-trigger mouse-trigger--right"
           data-selected={selectedButton === "right"}
-          data-pressed={pressedButton === "right"}
+          data-pressed={isPressed("right")}
           aria-label="Right Mouse Button"
           aria-pressed={selectedButton === "right"}
           onClick={() => onSelectAndTest("right")}
@@ -140,7 +144,7 @@ export function Mouse3DStage({
           type="button"
           className="mouse-trigger mouse-trigger--wheel"
           data-selected={selectedButton === "middle"}
-          data-pressed={pressedButton === "middle"}
+          data-pressed={isPressed("middle")}
           aria-label="Middle Mouse Button"
           aria-pressed={selectedButton === "middle"}
           onClick={() => onSelectAndTest("middle")}

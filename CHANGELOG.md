@@ -4,6 +4,13 @@ All notable changes to Cadence are documented in this file.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.4] - 2026-12-21
+
+### Fixed
+- Kept 3D mouse buttons (left, right, middle wheel) and 3D keyboard keys visually pressed for the entire duration they are held down instead of resetting after 115 ms, supporting simultaneous multi-button/key holds and clearing cleanly on release, blur, visibility change, or when switching presets to `Off`.
+- Added unthrottled sustained hold/release state events (`InputPulse.pressed`) in the Rust backend for live GUI input preview (ignoring side `XBUTTON` clicks on `LMB` and always emitting releases even after focus leaves Cadence) as well as `ClickKind::Hold` and `KeyPressMode::Hold` worker loops.
+- Added pressed visual styles for the middle mouse wheel drum under the `Pulse` and `Flat` animation presets.
+
 ## [0.4.3] - 2026-12-20
 
 ### Changed

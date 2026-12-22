@@ -19,6 +19,10 @@ Prebuilt binaries are available on [GitHub Releases](https://github.com/freez000
 
 > Requires Windows 10/11 (WebView2 is built into Windows 11 and most up-to-date Windows 10 systems). Because releases are unsigned open-source binaries, Windows SmartScreen may show a warning on first launch (*More info -> Run anyway*). Verify downloads against the attached `SHA256SUMS.txt`.
 
+## Demo
+
+https://github.com/user-attachments/assets/bb020324-5f08-4121-bdc6-7be8389fcfb4
+
 ## Screenshots
 
 | Mouse | Keyboard |

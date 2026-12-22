@@ -95,3 +95,9 @@ See [CHANGELOG.md](CHANGELOG.md) for the release history.
 ## License
 
 MIT License. See [LICENSE](LICENSE).
+
+## Development Note
+
+This project was mostly written with AI assistance. I direct the design, test releases on Windows, and review security-sensitive code. Bug reports are welcome.
+
+All sensitive parts (Win32 input handling, local file import/export validation, and zero-network behavior) are manually checked alongside automated tests and CI before each release, and the full source code is open for inspection.

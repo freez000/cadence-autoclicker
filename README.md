@@ -1,5 +1,9 @@
 # Cadence
 
+[![CI](https://github.com/freez000/cadence-autoclicker/actions/workflows/ci.yml/badge.svg)](https://github.com/freez000/cadence-autoclicker/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/freez000/cadence-autoclicker)](https://github.com/freez000/cadence-autoclicker/releases/latest)
+[![License](https://img.shields.io/github/license/freez000/cadence-autoclicker)](LICENSE)
+
 Lightweight Windows desktop auto-clicker, keyboard clicker, and macro recorder built with Rust, Win32, Tauri v2, and React.
 
 **Windows 10/11** · **~4.3 MB binary** · **~30 MB RAM** · **Zero telemetry** · **EN / FR** · **MIT License**
@@ -25,8 +29,8 @@ Prebuilt binaries are available on [GitHub Releases](https://github.com/freez000
 
 ## Features
 
-- **Mouse Auto-Clicker** — Left, right, and middle buttons, single or double click, CPS/interval with optional jitter, click/duration limits, Toggle or Hold mode, and free cursor or fixed-point clicking (`Background` non-hijacking `PostMessageW`, `Snap & Return`, or `Move cursor`) with a click-through Win32 target reticle.
-- **Keyboard Clicker** — Interactive key capture, customizable repeat cadence with jitter, Toggle/Hold modes, and a full 104-key matte-black 3D keyboard visualizer with 4 animation presets (`Mechanical`, `Pulse`, `Flat`, `Off`).
+- **Mouse Auto-Clicker** — Left, right, and middle buttons, single, double, or hold actions, CPS/interval with optional jitter, click/duration limits, Toggle or Hold trigger mode, interactive 3D mouse visualizer with real-time press/hold feedback, and free cursor or fixed-point clicking (`Background` non-hijacking `PostMessageW`, `Snap & Return`, or `Move cursor`) with a click-through Win32 target reticle.
+- **Keyboard Clicker** — Interactive key capture, tap or hold key press mode, customizable repeat cadence with jitter, Toggle/Hold trigger modes, and a full 104-key matte-black 3D keyboard visualizer with real-time press/hold feedback and 4 animation presets (`Mechanical`, `Pulse`, `Flat`, `Off`).
 - **Macro Recorder & Builder** — Live screen capture or window-scoped capture with optional countdown and a click-through blue border, grouped `MousePath` movement blocks, expandable/decomposable `Group` blocks, `Quick sequence` chaining, modifier chords (`CTRL`/`ALT`/`SHIFT`), drag-and-drop reordering, live step highlighting, and `Direct` or `Background` window replay.
 - **Safety & Desktop UX** — GUI self-click guard (never clicks inside Cadence), optional target window lock, single-instance guard, System Tray, always-on-top pin, toggleable Floating HUD, syntax-highlighted JSON profile editor, EN/FR localization, and custom monochrome controls with zero native HTML widgets.
 
@@ -55,6 +59,9 @@ npm run tauri dev
 
 # Build the standalone release executable (~4.3 MB)
 npx tauri build --no-bundle
+
+# Build the Windows NSIS installer (~1.84 MB)
+npx tauri build --bundles nsis
 ```
 
 The compiled executable is output to `src-tauri/target/release/cadence.exe`.

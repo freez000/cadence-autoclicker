@@ -6,7 +6,7 @@
 
 Lightweight Windows desktop auto-clicker, keyboard clicker, and macro recorder built with Rust, Win32, Tauri v2, and React.
 
-**Windows 10/11** · **~4.3 MB binary** · **~30 MB RAM** · **Zero telemetry** · **EN / FR** · **MIT License**
+**Windows 10/11** · **~4.3 MB binary** · **Zero telemetry** · **EN / FR** · **MIT License**
 
 > Full Rust + Win32 rewrite of the original Python auto-clicker, focused on low resource usage, clean monochrome UI, and reliable global input handling.
 

@@ -4,7 +4,7 @@ All notable changes to Cadence are documented in this file.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.5] - 2026-12-25
 
 ### Changed
 - Changed default `minimize_to_tray` to `false` so clicking `X` or pressing `Alt+F4` exits Cadence cleanly by default (still toggleable in **Settings -> System**).

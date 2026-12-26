@@ -342,6 +342,8 @@ describe("Cadence v0.4.5 Complete Interactive Coverage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     const settingsNav = screen.getByRole("navigation", { name: "Settings sections" });
     fireEvent.click(within(settingsNav).getByRole("button", { name: "Profiles" }));
+    const editorViewer = screen.getByLabelText("Profile JSON editor");
+    fireEvent.click(editorViewer);
     const editor = screen.getByLabelText("Profile JSON editor");
     fireEvent.change(editor, {
       target: { value: '{"name":"Demo","cps":12,"enabled":true}' },

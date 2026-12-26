@@ -163,22 +163,17 @@ export function SettingsTab({
     () => (section === "profiles" ? JSON.stringify(activeProfile, null, 2) : ""),
     [activeProfile, section]
   );
-  const [jsonBuffer, setJsonBuffer] = useState<string>(activeProfileJson);
+  const [jsonDraft, setJsonDraft] = useState<string>("");
   const [jsonDirty, setJsonDirty] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [fileStatus, setFileStatus] = useState<string | null>(null);
+  const displayedJson = jsonDirty ? jsonDraft : activeProfileJson;
 
   useEffect(() => {
     setJsonDirty(false);
-    setJsonBuffer(activeProfileJson);
+    setJsonDraft("");
     setImportError(null);
   }, [activeProfile.id, section]);
-
-  useEffect(() => {
-    if (!jsonDirty && section === "profiles") {
-      setJsonBuffer(activeProfileJson);
-    }
-  }, [activeProfileJson, jsonDirty, section]);
 
   function updateUi(patch: Partial<AppConfigStore["ui"]>) {
     onUpdateStore({ ...store, ui: { ...store.ui, ...patch } });
@@ -309,7 +304,7 @@ export function SettingsTab({
                           className="icon-btn"
                           aria-label={strings.exportJson}
                           onClick={async () => {
-                            setJsonBuffer(await onExportProfile(p.id));
+                            setJsonDraft(await onExportProfile(p.id));
                             setJsonDirty(true);
                             setImportError(null);
                           }}
@@ -345,10 +340,10 @@ export function SettingsTab({
                 <JsonCodeEditor
                   ariaLabel="Profile JSON editor"
                   placeholder={strings.importPlaceholder}
-                  value={jsonBuffer}
+                  value={displayedJson}
                   onChange={(val) => {
                     setJsonDirty(true);
-                    setJsonBuffer(val);
+                    setJsonDraft(val);
                   }}
                 />
                 {importError && (
@@ -364,8 +359,9 @@ export function SettingsTab({
                       try {
                         setImportError(null);
                         setFileStatus(null);
-                        await onImportProfile(jsonBuffer);
+                        await onImportProfile(displayedJson);
                         setJsonDirty(false);
+                        setJsonDraft("");
                       } catch (err) {
                         setImportError(String(err));
                       }
@@ -383,6 +379,7 @@ export function SettingsTab({
                         const name = await onImportProfileFile();
                         if (name) {
                           setJsonDirty(false);
+                          setJsonDraft("");
                           setFileStatus(`${strings.importedFile}: ${name}`);
                         }
                       } catch (err) {
@@ -415,7 +412,7 @@ export function SettingsTab({
                       className="btn btn-sm btn-ghost"
                       onClick={() => {
                         setJsonDirty(false);
-                        setJsonBuffer(activeProfileJson);
+                        setJsonDraft("");
                         setImportError(null);
                       }}
                     >

@@ -307,7 +307,16 @@ export function MacroTab({
 
   useEffect(() => {
     setRecTargetHwnd(activeMacro.captured_window_hwnd ?? null);
+    setExpandedIds(new Set());
+    setShowAllPointsIds(new Set());
   }, [activeMacro.id]);
+
+  useEffect(() => {
+    if (activeMacro.steps.length === 0) {
+      setExpandedIds((prev) => (prev.size === 0 ? prev : new Set()));
+      setShowAllPointsIds((prev) => (prev.size === 0 ? prev : new Set()));
+    }
+  }, [activeMacro.steps.length]);
 
   useEffect(() => {
     if (selectedStep && selectedStep.type === "group") {
@@ -1109,7 +1118,7 @@ export function MacroTab({
               aria-label="Quick key sequence"
               placeholder={strings.quickSeqPlaceholder}
               value={quickInputVal}
-              onChange={(e) => setQuickInputVal(e.target.value)}
+              onChange={() => setQuickInputVal("")}
               onKeyDown={handleQuickKeyDown}
             />
             <button type="button" className="btn btn-sm" onClick={() => addMouseClickStep("left")}>
@@ -1200,7 +1209,7 @@ export function MacroTab({
                           type="button"
                           className="macro-mute-btn"
                           data-enabled={step.enabled}
-                          aria-label={step.enabled ? strings.stepDisabled : strings.stepEnabled}
+                          aria-label={step.enabled ? "Disable step" : "Enable step"}
                           aria-pressed={step.enabled}
                           onClick={() => updateStep({ ...step, enabled: !step.enabled })}
                         >
@@ -1406,7 +1415,7 @@ export function MacroTab({
                                   type="button"
                                   className="macro-mute-btn"
                                   data-enabled={child.enabled}
-                                  aria-label={child.enabled ? strings.stepDisabled : strings.stepEnabled}
+                                  aria-label={child.enabled ? "Disable step" : "Enable step"}
                                   aria-pressed={child.enabled}
                                   onClick={() =>
                                     updateGroupChild(step.id, ci, (c) => ({

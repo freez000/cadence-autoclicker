@@ -29,13 +29,67 @@ impl Drop for SingleInstanceGuard {
 }
 
 #[cfg(windows)]
+fn restore_cadence_instance_window() {
+    use windows::core::{BOOL, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow, ShowWindow,
+        SW_RESTORE,
+    };
+
+    unsafe extern "system" fn cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+        let mut title_buf = [0u16; 32];
+        let title_len = GetWindowTextW(hwnd, &mut title_buf);
+        if title_len <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+        if title != "Cadence" {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut path_buf = vec![0u16; 512];
+            let mut path_len = path_buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                proc_h,
+                PROCESS_NAME_WIN32,
+                PWSTR(path_buf.as_mut_ptr()),
+                &mut path_len,
+            )
+            .is_ok();
+            let _ = CloseHandle(proc_h);
+            if ok && path_len > 0 {
+                let path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                let exe = path.rsplit(['\\', '/']).next().unwrap_or("");
+                if exe.eq_ignore_ascii_case("cadence.exe") {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(0));
+    }
+}
+
+#[cfg(windows)]
 fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
-    };
 
     unsafe {
         let Ok(handle) = CreateMutexW(None, false, w!("Local\\CadenceSingleInstanceMutex"))
@@ -44,15 +98,24 @@ fn acquire_single_instance() -> Option<SingleInstanceGuard> {
         };
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = windows::Win32::Foundation::CloseHandle(handle);
-            if let Ok(hwnd) = FindWindowW(None, w!("Cadence")) {
-                if !hwnd.0.is_null() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                    let _ = SetForegroundWindow(hwnd);
-                }
-            }
+            restore_cadence_instance_window();
             return None;
         }
         Some(SingleInstanceGuard(handle))
+    }
+}
+
+fn restore_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        #[cfg(windows)]
+        crate::platform::webview_mem_win32::resume_webview_from_tray(&w);
+        if let Some(rt) = app.try_state::<Arc<CadenceRuntime>>() {
+            rt.main_visible.store(true, std::sync::atomic::Ordering::Release);
+            rt.emit_telemetry(true);
+        }
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
     }
 }
 
@@ -81,6 +144,7 @@ pub fn run() {
                 if let Some(h) = crate::platform::hud_win32::extract_hwnd(&main_win) {
                     rt.set_own_hwnd("main", h);
                 }
+                crate::platform::webview_mem_win32::set_webview_low_memory(&main_win);
             }
 
             let toggle_item =
@@ -114,6 +178,13 @@ pub fn run() {
                     let rt_arc = Arc::clone(app.state::<Arc<CadenceRuntime>>().inner());
                     match event.id().as_ref() {
                         "quit" => {
+                            if rt_arc.is_shutting_down() {
+                                return;
+                            }
+                            if let Some(hud) = app.get_webview_window("hud") {
+                                rt_arc.remove_own_hwnd("hud");
+                                let _ = hud.destroy();
+                            }
                             let app_handle = app.clone();
                             rt_arc.request_stop_all_nonblocking();
                             std::thread::spawn(move || {
@@ -122,11 +193,7 @@ pub fn run() {
                             });
                         }
                         "show_main" => {
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.unminimize();
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
+                            restore_main_window(app);
                         }
                         "toggle_mouse" => {
                             tauri::async_runtime::spawn_blocking(move || {
@@ -142,6 +209,8 @@ pub fn run() {
                         "toggle_hud" => {
                             let app_handle = app.clone();
                             tauri::async_runtime::spawn_blocking(move || {
+                                let _save_guard =
+                                    rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
                                 let updated = {
                                     let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
                                     s.ui.hud.visible = !s.ui.hud.visible;
@@ -162,11 +231,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        restore_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
@@ -179,20 +244,41 @@ pub fn run() {
             if window.label() == "main" {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
-                        let minimize_to_tray = window
-                            .app_handle()
+                        let app_handle = window.app_handle();
+                        let minimize_to_tray = app_handle
                             .try_state::<Arc<CadenceRuntime>>()
                             .map(|rt| {
-                                rt.store
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .ui
-                                    .minimize_to_tray
+                                rt.minimize_to_tray
+                                    .load(std::sync::atomic::Ordering::Acquire)
                             })
                             .unwrap_or(false);
                         if minimize_to_tray {
                             api.prevent_close();
+                            if let Some(rt) = app_handle.try_state::<Arc<CadenceRuntime>>() {
+                                rt.main_visible
+                                    .store(false, std::sync::atomic::Ordering::Release);
+                                if rt.has_active_capture() {
+                                    rt.cancel_capture();
+                                }
+                            }
                             let _ = window.hide();
+                            #[cfg(windows)]
+                            if let Some(main_win) = app_handle.get_webview_window("main") {
+                                crate::platform::webview_mem_win32::suspend_webview_for_tray(
+                                    &main_win,
+                                );
+                            }
+                        } else {
+                            if let Some(rt) = app_handle.try_state::<Arc<CadenceRuntime>>() {
+                                if rt.has_active_capture() {
+                                    rt.cancel_capture();
+                                }
+                                rt.remove_own_hwnd("hud");
+                                rt.request_stop_all_nonblocking();
+                            }
+                            if let Some(hud) = app_handle.get_webview_window("hud") {
+                                let _ = hud.destroy();
+                            }
                         }
                     }
                     WindowEvent::Resized(_) => {

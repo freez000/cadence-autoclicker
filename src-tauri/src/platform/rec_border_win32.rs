@@ -16,10 +16,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
     GetWindowRect, IsIconic, IsWindow, PeekMessageW, RegisterClassW, SetLayeredWindowAttributes,
-    SetWindowPos, ShowWindow, TranslateMessage, HTTRANSPARENT, HWND_TOPMOST, LWA_ALPHA,
-    MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, HTTRANSPARENT, HWND_TOPMOST,
+    LWA_ALPHA, MA_NOACTIVATE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const BORDER_THICKNESS: i32 = 4;
@@ -174,7 +174,7 @@ impl RecordingOverlay {
                     }
 
                     let sleep_ms = if matches!(active, ActiveTarget::None) {
-                        40
+                        200
                     } else {
                         20
                     };
@@ -184,6 +184,7 @@ impl RecordingOverlay {
                 for s in strips {
                     let _ = DestroyWindow(s);
                 }
+                let _ = UnregisterClassW(strip_class, Some(hinst));
                 let _ = DeleteObject(HGDIOBJ(strip_brush.0));
             })
             .ok();

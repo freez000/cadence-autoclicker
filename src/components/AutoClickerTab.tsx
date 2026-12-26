@@ -26,9 +26,10 @@ interface AutoClickerTabProps {
   animPreset: AnimPreset;
   animIntensity: number;
   animSpeed: number;
-  pressedButton: MouseButtonKind | null;
+  pressedButton?: MouseButtonKind | null;
   pressedButtons?: readonly MouseButtonKind[];
   onChange: (next: MouseConfig) => void;
+  onChangeDebounced?: (next: MouseConfig) => void;
   onToggle3dMouse: () => void;
   onChangePreset: (preset: AnimPreset) => void;
   onTestButton: (button: MouseButtonKind) => void;
@@ -48,6 +49,7 @@ export function AutoClickerTab({
   pressedButton,
   pressedButtons,
   onChange,
+  onChangeDebounced,
   onToggle3dMouse,
   onChangePreset,
   onTestButton,
@@ -147,10 +149,11 @@ export function AutoClickerTab({
             max={config.rate_mode === "cps" ? 100 : 1000}
             value={config.rate_mode === "cps" ? Math.round(config.cps) : config.interval_ms}
             onChange={(v) => {
+              const emitChange = onChangeDebounced ?? onChange;
               if (config.rate_mode === "cps") {
-                onChange({ ...config, cps: v, interval_ms: Math.max(1, Math.round(1000 / v)) });
+                emitChange({ ...config, cps: v, interval_ms: Math.max(1, Math.round(1000 / v)) });
               } else {
-                onChange({ ...config, interval_ms: v, cps: Number((1000 / v).toFixed(1)) });
+                emitChange({ ...config, interval_ms: v, cps: Number((1000 / v).toFixed(1)) });
               }
             }}
           />

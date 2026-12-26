@@ -6,7 +6,7 @@
 
 Lightweight Windows desktop auto-clicker, keyboard clicker, and macro recorder built with Rust, Win32, Tauri v2, and React.
 
-**Windows 10/11** · **~4.3 MB binary** · **~30 MB RAM** · **Zero telemetry** · **EN / FR** · **MIT License**
+**Windows 10/11** · **~4.3 MB binary** · **~5 MB Rust core** · **Zero telemetry** · **EN / FR** · **MIT License**
 
 > Full Rust + Win32 rewrite of the original Python auto-clicker, focused on low resource usage, clean monochrome UI, and reliable global input handling.
 
@@ -17,7 +17,7 @@ Prebuilt binaries are available on [GitHub Releases](https://github.com/freez000
 - **Windows Installer (`Cadence_*_x64-setup.exe`)**: Standard NSIS installer with Start Menu shortcut and uninstaller.
 - **Portable (`Cadence_*_x64-portable.exe`)**: Single standalone `.exe`; run directly with no installation.
 
-> Requires Windows 10/11 (WebView2 is built into Windows 11 and most up-to-date Windows 10 systems). Because releases are unsigned open-source binaries, Windows SmartScreen may show a warning on first launch (*More info -> Run anyway*). Verify downloads against the attached `SHA256SUMS.txt`.
+> Requires Windows 10/11 (WebView2 is built into Windows 11 and most up-to-date Windows 10 systems). The Rust backend uses ~5 MB RAM; Windows Task Manager groups the system Edge WebView2 UI processes with it (~100-150 MB while actively open). Because releases are unsigned open-source binaries, Windows SmartScreen may show a warning on first launch (*More info -> Run anyway*). Verify downloads against the attached `SHA256SUMS.txt`.
 
 ## Demo
 

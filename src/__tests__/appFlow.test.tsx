@@ -6,6 +6,7 @@ import { GuiGuardBanner } from "../components/GuiGuardBanner";
 import { HudOverlay } from "../components/HudOverlay";
 import { MonoTooltip } from "../components/ui/MonoTooltip";
 import { t } from "../lib/i18n";
+import { resetInputVisualStore } from "../lib/inputVisualStore";
 import {
   bridge,
   createDefaultStore,
@@ -16,6 +17,7 @@ afterEach(async () => {
   await act(async () => {
     await Promise.resolve();
   });
+  resetInputVisualStore();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -179,7 +181,7 @@ describe("Cadence v0.4.4 Complete Interactive Coverage", () => {
     expect(screen.getByLabelText("Delay after step 1")).toHaveValue("120");
 
     // Mute step 2 (S)
-    const muteBtns = screen.getAllByRole("button", { name: "Step muted" });
+    const muteBtns = screen.getAllByRole("button", { name: "Disable step" });
     fireEvent.click(muteBtns[1]);
     expect(screen.getAllByRole("button", { name: "Enable step" })).toHaveLength(1);
 
@@ -703,5 +705,122 @@ describe("Cadence v0.4.4 Complete Interactive Coverage", () => {
     expect(lmb).toHaveAttribute("data-pressed", "false");
     expect(rmb).toHaveAttribute("data-pressed", "false");
     expect(mmb).toHaveAttribute("data-pressed", "false");
+  });
+
+  it("cancels active KeyCaptureModal when clicking Titlebar Close and never sticks on macro_step mouse binding", async () => {
+    let capturedCb: ((b: import("../types/cadence").HotkeyBinding) => void) | null = null;
+    vi.spyOn(bridge, "onCapturedBinding").mockImplementation(async (cb) => {
+      capturedCb = cb;
+      return () => {};
+    });
+    const cancelSpy = vi.spyOn(bridge, "cancelCapture").mockResolvedValue();
+    const closeSpy = vi.spyOn(bridge, "closeMain").mockResolvedValue();
+
+    await renderMainReady();
+
+    // Open hotkey capture modal and click Titlebar Close directly
+    fireEvent.click(screen.getByRole("button", { name: "F6" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalled();
+
+    // Simulate stale mouse-button binding emitted while capturing a macro_step key
+    fireEvent.click(screen.getByRole("button", { name: "Macro" }));
+    const quick = screen.getByLabelText("Quick key sequence");
+    fireEvent.keyDown(quick, { key: "e", code: "KeyE" });
+    const stepKeyBtn = screen.getByRole("button", { name: "E" });
+    fireEvent.click(stepKeyBtn);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    act(() => {
+      capturedCb?.({
+        vk: 0x05,
+        label: "M4",
+        ctrl: false,
+        alt: false,
+        shift: false,
+        is_mouse: true,
+      });
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("ignores titlebar clicks for 3D mouse hold preview while still animating workspace clicks", async () => {
+    await renderMainReady();
+
+    const lmb = screen.getByRole("button", { name: "Left Mouse Button" });
+    const closeBtn = screen.getByRole("button", { name: "Close" });
+    vi.spyOn(bridge, "closeMain").mockResolvedValue();
+
+    // Clicking inside Titlebar must NOT depress the 3D mouse button
+    fireEvent.mouseDown(closeBtn, { button: 0 });
+    expect(lmb).toHaveAttribute("data-pressed", "false");
+    fireEvent.mouseUp(closeBtn, { button: 0 });
+
+    // Workspace blank area click DOES depress the 3D mouse button and releases cleanly
+    const workspace = document.querySelector(".workspace")!;
+    fireEvent.mouseDown(workspace, { button: 0 });
+    expect(lmb).toHaveAttribute("data-pressed", "true");
+    fireEvent.mouseUp(workspace, { button: 0 });
+    expect(lmb).toHaveAttribute("data-pressed", "false");
+  });
+
+  it("unsubscribes HudOverlay listeners resolved after early unmount", async () => {
+    const unsubTelemetry = vi.fn();
+    const unsubStore = vi.fn();
+    let resolveTelemetry: ((fn: () => void) => void) | null = null;
+    let resolveStore: ((fn: () => void) => void) | null = null;
+    let resolveState: ((s: import("../types/cadence").FullAppState) => void) | null = null;
+
+    vi.spyOn(bridge, "getState").mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveState = res;
+        })
+    );
+    vi.spyOn(bridge, "onTelemetry").mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveTelemetry = res;
+        })
+    );
+    vi.spyOn(bridge, "onStoreUpdated").mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveStore = res;
+        })
+    );
+
+    const hud = render(<HudOverlay />);
+    await act(async () => {
+      resolveState?.({
+        store: createDefaultStore(),
+        telemetry: createDefaultTelemetry(),
+        version: "0.4.4",
+      });
+      await Promise.resolve();
+    });
+    hud.unmount();
+
+    await act(async () => {
+      resolveTelemetry?.(unsubTelemetry);
+      resolveStore?.(unsubStore);
+      await Promise.resolve();
+    });
+
+    expect(unsubTelemetry).toHaveBeenCalledTimes(1);
+    expect(unsubStore).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps browser-mode importProfile safe when given invalid JSON", async () => {
+    const origEnv = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
+    if (origEnv) {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
+    await expect(bridge.importProfile("{ invalid json")).rejects.toThrow();
+    if (origEnv) {
+      Object.defineProperty(window, "__TAURI_INTERNALS__", origEnv);
+    }
   });
 });

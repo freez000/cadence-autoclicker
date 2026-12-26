@@ -100,7 +100,7 @@ export function createDefaultStore(): AppConfigStore {
       show_3d_mouse: true,
       live_gui_preview: true,
       always_on_top: false,
-      minimize_to_tray: true,
+      minimize_to_tray: false,
       language: "en",
       hud: {
         visible: false,
@@ -234,7 +234,21 @@ export const bridge = {
   },
 
   async importProfile(json: string): Promise<AppConfigStore> {
-    if (!isTauriEnv()) return createDefaultStore();
+    if (!isTauriEnv()) {
+      const parsed = JSON.parse(json) as Partial<Profile>;
+      if (!parsed || typeof parsed !== "object" || typeof parsed.name !== "string") {
+        throw new Error("invalid profile JSON");
+      }
+      const nextStore = createDefaultStore();
+      const id = `profile-${Date.now()}`;
+      nextStore.profiles.push({
+        ...createDefaultProfile(id, parsed.name),
+        ...parsed,
+        id,
+      });
+      nextStore.active_profile_id = id;
+      return nextStore;
+    }
     return tauriInvoke<AppConfigStore>("import_profile", { json });
   },
 

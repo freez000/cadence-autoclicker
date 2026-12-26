@@ -24,9 +24,10 @@ interface KeyboardTabProps {
   animPreset: AnimPreset;
   animIntensity: number;
   animSpeed: number;
-  pressedVk: number | null;
+  pressedVk?: number | null;
   pressedVks?: readonly number[];
   onChange: (next: KeyboardConfig) => void;
+  onChangeDebounced?: (next: KeyboardConfig) => void;
   onToggle3dKeyboard: () => void;
   onChangePreset: (preset: AnimPreset) => void;
   onTestKey: (vk: number, label: string) => void;
@@ -46,6 +47,7 @@ export function KeyboardTab({
   pressedVk,
   pressedVks,
   onChange,
+  onChangeDebounced,
   onToggle3dKeyboard,
   onChangePreset,
   onTestKey,
@@ -208,10 +210,11 @@ export function KeyboardTab({
               max={config.rate_mode === "cps" ? 60 : 1000}
               value={config.rate_mode === "cps" ? Math.round(config.kps) : config.interval_ms}
               onChange={(v) => {
+                const emitChange = onChangeDebounced ?? onChange;
                 if (config.rate_mode === "cps") {
-                  onChange({ ...config, kps: v, interval_ms: Math.max(1, Math.round(1000 / v)) });
+                  emitChange({ ...config, kps: v, interval_ms: Math.max(1, Math.round(1000 / v)) });
                 } else {
-                  onChange({ ...config, interval_ms: v, kps: Number((1000 / v).toFixed(1)) });
+                  emitChange({ ...config, interval_ms: v, kps: Number((1000 / v).toFixed(1)) });
                 }
               }}
             />

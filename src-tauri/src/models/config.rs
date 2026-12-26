@@ -317,7 +317,7 @@ impl Default for UiSettings {
             show_3d_mouse: true,
             live_gui_preview: true,
             always_on_top: false,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             language: "en".to_string(),
             hud: HudConfig::default(),
             panic_hotkey: Some(HotkeyBinding::key(0x7B, "F12")), // VK_F12
@@ -402,6 +402,9 @@ impl AppConfigStore {
     pub fn sanitize(&mut self) {
         if self.profiles.is_empty() {
             self.profiles.push(Profile::new_default("default", "Default"));
+        }
+        if self.profiles.len() > 100 {
+            self.profiles.truncate(100);
         }
         for p in &mut self.profiles {
             p.sanitize();

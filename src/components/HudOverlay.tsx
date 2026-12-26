@@ -22,20 +22,32 @@ export function HudOverlay() {
 
   useEffect(() => {
     document.documentElement.classList.add("hud-window");
+    let cancelled = false;
     let unsubs: Array<() => void> = [];
 
     void (async () => {
       const state = await bridge.getState();
+      if (cancelled) return;
       setStore(state.store);
       setTelemetry(state.telemetry);
 
-      unsubs = await Promise.all([
-        bridge.onTelemetry(setTelemetry),
-        bridge.onStoreUpdated(setStore),
+      const registered = await Promise.all([
+        bridge.onTelemetry((snap) => {
+          if (!cancelled) setTelemetry(snap);
+        }),
+        bridge.onStoreUpdated((next) => {
+          if (!cancelled) setStore(next);
+        }),
       ]);
+      if (cancelled) {
+        registered.forEach((fn) => fn());
+      } else {
+        unsubs = registered;
+      }
     })();
 
     return () => {
+      cancelled = true;
       document.documentElement.classList.remove("hud-window");
       unsubs.forEach((fn) => fn());
     };

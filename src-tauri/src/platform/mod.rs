@@ -13,6 +13,8 @@ pub mod reticle_win32;
 #[cfg(windows)]
 pub mod timer;
 #[cfg(windows)]
+pub mod webview_mem_win32;
+#[cfg(windows)]
 pub mod windows;
 
 /// Unique tag stamped on `dwExtraInfo` of every synthetic event injected by Cadence

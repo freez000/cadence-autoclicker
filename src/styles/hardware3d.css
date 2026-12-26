@@ -27,7 +27,7 @@
   border-top-color: #3a3a3a;
   border-radius: 10px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  perspective: 900px;
+  contain: layout style paint;
 }
 
 .kbd-block {
@@ -79,6 +79,7 @@
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  contain: layout style;
 }
 
 .key-skirt {
@@ -97,12 +98,7 @@
   background: #1b1b1b;
   border: 1px solid #2e2e2e;
   border-top-color: #3e3e3e;
-  transform: translate3d(0, 0, 0);
-  will-change: transform;
-  transition:
-    transform var(--up-ms) var(--ease-up),
-    background-color var(--up-ms) ease-out,
-    border-color var(--up-ms) ease-out;
+  transition: transform var(--up-ms) var(--ease-up);
 }
 
 .key-well--mod .key-face {
@@ -187,10 +183,10 @@
 .stage-3d[data-anim-preset="mechanical"] .key-well[data-pressed="true"] .key-face,
 .stage-3d[data-anim-preset="mechanical"] .mouse-paddle:active .mouse-paddle-face,
 .stage-3d[data-anim-preset="mechanical"] .mouse-paddle[data-pressed="true"] .mouse-paddle-face {
-  transform: translate3d(0, var(--travel), 0) rotateX(-8deg) scale(0.96);
+  transform: perspective(900px) translate3d(0, var(--travel), 0) rotateX(-8deg) scale(0.96);
   background: #e8e8e8;
   border-color: #ffffff;
-  transition: transform var(--down-ms) var(--ease-down), background-color var(--down-ms) linear;
+  transition: transform var(--down-ms) var(--ease-down);
 }
 
 .stage-3d[data-anim-preset="mechanical"] .key-well:active .key-legend,
@@ -337,7 +333,7 @@
   width: 164px;
   height: 256px;
   margin: 6px auto 4px auto;
-  perspective: 800px;
+  contain: layout style paint;
 }
 
 .mouse-rig-v3--mini {
@@ -359,6 +355,7 @@
   background: transparent;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  contain: layout style;
 }
 
 .mouse-trigger--left {
@@ -385,21 +382,15 @@
   justify-content: center;
   padding-bottom: 12px;
   border-radius: inherit;
-  background: linear-gradient(180deg, rgba(42, 42, 42, 0.34) 0%, rgba(20, 20, 20, 0.12) 100%);
+  background-color: rgba(32, 32, 32, 0.28);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  transform: translate3d(0, 0, 0);
-  will-change: transform;
-  transition:
-    transform var(--up-ms) var(--ease-up),
-    background-color var(--up-ms) ease-out,
-    border-color var(--up-ms) ease-out,
-    box-shadow var(--up-ms) ease-out;
+  transition: transform var(--up-ms) var(--ease-up);
 }
 
 .mouse-trigger--left:hover .mouse-trigger-face,
 .mouse-trigger--right:hover .mouse-trigger-face {
   border-color: rgba(255, 255, 255, 0.28);
-  background: linear-gradient(180deg, rgba(64, 64, 64, 0.42) 0%, rgba(26, 26, 26, 0.2) 100%);
+  background-color: rgba(54, 54, 54, 0.36);
 }
 
 .mouse-trigger-label {
@@ -408,7 +399,6 @@
   font-weight: 600;
   letter-spacing: 0.1em;
   color: #707070;
-  transition: color 120ms ease;
 }
 
 .mouse-trigger[data-selected="true"] .mouse-trigger-face {
@@ -452,8 +442,7 @@
     #141414 5px
   );
   border: 1px solid #2a2a2a;
-  transform: translate3d(0, 0, 0);
-  transition: transform var(--up-ms) var(--ease-up), border-color var(--up-ms) ease-out;
+  transition: transform var(--up-ms) var(--ease-up);
 }
 
 .mouse-trigger--wheel:hover .mouse-wheel-slot {
@@ -485,10 +474,10 @@
 /* Mouse trigger animations across all 4 presets */
 .stage-3d[data-anim-preset="mechanical"] .mouse-trigger:active .mouse-trigger-face,
 .stage-3d[data-anim-preset="mechanical"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face {
-  transform: translate3d(0, var(--travel), 0) rotateX(-8deg) scale(0.97);
-  background: #e6e6e6;
+  transform: perspective(800px) translate3d(0, var(--travel), 0) rotateX(-8deg) scale(0.97);
+  background-color: #e6e6e6;
   border-color: #ffffff;
-  transition: transform var(--down-ms) var(--ease-down), background-color var(--down-ms) linear;
+  transition: transform var(--down-ms) var(--ease-down);
 }
 
 .stage-3d[data-anim-preset="mechanical"] .mouse-trigger:active .mouse-trigger-label,
@@ -552,7 +541,7 @@
 .stage-3d[data-anim-preset="off"] .mouse-trigger:active .mouse-trigger-face,
 .stage-3d[data-anim-preset="off"] .mouse-trigger[data-pressed="true"] .mouse-trigger-face {
   transform: none !important;
-  background: linear-gradient(180deg, rgba(42, 42, 42, 0.34) 0%, rgba(20, 20, 20, 0.12) 100%) !important;
+  background-color: rgba(32, 32, 32, 0.28) !important;
 }
 
 .stage-3d[data-anim-preset="off"] .mouse-trigger--wheel:active .mouse-wheel-drum,

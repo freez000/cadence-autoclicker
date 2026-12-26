@@ -42,12 +42,14 @@ use crate::platform::{
 };
 
 struct WorkerHandle {
+    stop_flag: Arc<AtomicBool>,
     stop_signal: Arc<(Mutex<bool>, Condvar)>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl WorkerHandle {
     fn request_stop(&self) {
+        self.stop_flag.store(true, Ordering::Release);
         let (lock, cvar) = &*self.stop_signal;
         if let Ok(mut stopped) = lock.lock() {
             *stopped = true;
@@ -63,13 +65,23 @@ impl WorkerHandle {
     }
 }
 
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        self.request_stop();
+    }
+}
+
 fn sleep_hybrid_interruptible(
     duration: Duration,
     stop_signal: &(Mutex<bool>, Condvar),
+    stop_flag: &AtomicBool,
 ) -> bool {
     let deadline = Instant::now() + duration;
     let (lock, cvar) = stop_signal;
     loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            return false;
+        }
         let now = Instant::now();
         if now >= deadline {
             return true;
@@ -78,17 +90,17 @@ fn sleep_hybrid_interruptible(
         if remaining > Duration::from_millis(2) {
             let wait_for = remaining - Duration::from_millis(2);
             let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
-            if *guard {
+            if *guard || stop_flag.load(Ordering::Relaxed) {
                 return false;
             }
             let (guard, _) = cvar
                 .wait_timeout(guard, wait_for)
                 .unwrap_or_else(|p| p.into_inner());
-            if *guard {
+            if *guard || stop_flag.load(Ordering::Relaxed) {
                 return false;
             }
         } else {
-            if *lock.lock().unwrap_or_else(|p| p.into_inner()) {
+            if stop_flag.load(Ordering::Relaxed) {
                 return false;
             }
             std::hint::spin_loop();
@@ -106,6 +118,7 @@ pub struct RuntimeCounters {
     pub macro_recording: AtomicBool,
     pub last_pulse_ms: AtomicU64,
     pub last_emit_ms: AtomicU64,
+    pub last_macro_step_emit_ms: AtomicU64,
 }
 
 impl Default for RuntimeCounters {
@@ -120,6 +133,7 @@ impl Default for RuntimeCounters {
             macro_recording: AtomicBool::new(false),
             last_pulse_ms: AtomicU64::new(0),
             last_emit_ms: AtomicU64::new(0),
+            last_macro_step_emit_ms: AtomicU64::new(0),
         }
     }
 }
@@ -154,15 +168,21 @@ pub struct CadenceRuntime {
     pub app: AppHandle,
     pub config_path: PathBuf,
     pub store: Arc<Mutex<AppConfigStore>>,
+    pub save_lock: Mutex<()>,
     pub own_ctx: Arc<Mutex<OwnAppContext>>,
     pub counters: Arc<RuntimeCounters>,
     pub dialog_open: AtomicBool,
+    pub main_visible: AtomicBool,
+    pub minimize_to_tray: AtomicBool,
+    shutting_down: AtomicBool,
+    worker_lifecycle_lock: Mutex<()>,
     pub guard: Arc<Mutex<GuardStatus>>,
     pub macro_step_index: Arc<Mutex<Option<usize>>>,
     pub uipi_warning: Arc<Mutex<Option<String>>>,
     pub trigger_sm: Arc<Mutex<TriggerStateMachine>>,
     pub recorder: Arc<Mutex<MacroRecorder>>,
     record_session: Arc<Mutex<ActiveRecordSession>>,
+    countdown_handle: Mutex<Option<JoinHandle<()>>>,
     last_tray_tooltip: Mutex<String>,
     start_instant: Instant,
     mouse_worker: Mutex<Option<WorkerHandle>>,
@@ -181,6 +201,7 @@ pub struct CadenceRuntime {
 impl CadenceRuntime {
     pub fn new(app: AppHandle, config_path: PathBuf) -> Arc<Self> {
         let loaded = ProfileStorage::load_or_default(&config_path);
+        let minimize_to_tray = loaded.ui.minimize_to_tray;
         let own_ctx = OwnAppContext {
             own_pid: std::process::id(),
             own_hwnds: Vec::new(),
@@ -191,15 +212,21 @@ impl CadenceRuntime {
             app,
             config_path,
             store: Arc::new(Mutex::new(loaded)),
+            save_lock: Mutex::new(()),
             own_ctx: Arc::new(Mutex::new(own_ctx)),
             counters: Arc::new(RuntimeCounters::default()),
             dialog_open: AtomicBool::new(false),
+            main_visible: AtomicBool::new(true),
+            minimize_to_tray: AtomicBool::new(minimize_to_tray),
+            shutting_down: AtomicBool::new(false),
+            worker_lifecycle_lock: Mutex::new(()),
             guard: Arc::new(Mutex::new(GuardStatus::Clear)),
             macro_step_index: Arc::new(Mutex::new(None)),
             uipi_warning: Arc::new(Mutex::new(None)),
             trigger_sm: Arc::new(Mutex::new(TriggerStateMachine::default())),
             recorder: Arc::new(Mutex::new(MacroRecorder::default())),
             record_session: Arc::new(Mutex::new(ActiveRecordSession::default())),
+            countdown_handle: Mutex::new(None),
             last_tray_tooltip: Mutex::new(String::new()),
             start_instant: Instant::now(),
             mouse_worker: Mutex::new(None),
@@ -208,15 +235,80 @@ impl CadenceRuntime {
             #[cfg(windows)]
             hook_thread: Mutex::new(None),
             #[cfg(windows)]
-            reticle: Mutex::new(Some(ReticleOverlay::start())),
+            reticle: Mutex::new(None),
             #[cfg(windows)]
-            rec_border: Mutex::new(Some(RecordingOverlay::start())),
+            rec_border: Mutex::new(None),
             dispatcher_stop: Arc::new(AtomicBool::new(false)),
             dispatcher_handle: Mutex::new(None),
         });
 
         rt.start_hooks_and_dispatcher();
         rt
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub fn has_active_capture(&self) -> bool {
+        !matches!(
+            self.trigger_sm
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .capture_mode(),
+            CaptureRequest::None
+        )
+    }
+
+    fn should_emit_to_webview(&self) -> bool {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return false;
+        }
+        self.main_visible.load(Ordering::Acquire) || self.app.get_webview_window("hud").is_some()
+    }
+
+    #[cfg(windows)]
+    fn show_reticle_at(&self, x: i32, y: i32) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = self.reticle.lock().unwrap_or_else(|p| p.into_inner());
+        let ret = guard.get_or_insert_with(ReticleOverlay::start);
+        ret.show_at(x, y);
+    }
+
+    #[cfg(windows)]
+    fn hide_reticle(&self) {
+        if let Some(ref ret) = *self.reticle.lock().unwrap_or_else(|p| p.into_inner()) {
+            ret.hide();
+        }
+    }
+
+    #[cfg(windows)]
+    fn show_rec_border_screen(&self) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = self.rec_border.lock().unwrap_or_else(|p| p.into_inner());
+        let border = guard.get_or_insert_with(RecordingOverlay::start);
+        border.show_screen();
+    }
+
+    #[cfg(windows)]
+    fn show_rec_border_window(&self, hwnd: isize) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let mut guard = self.rec_border.lock().unwrap_or_else(|p| p.into_inner());
+        let border = guard.get_or_insert_with(RecordingOverlay::start);
+        border.show_window(hwnd);
+    }
+
+    #[cfg(windows)]
+    fn hide_rec_border(&self) {
+        if let Some(ref border) = *self.rec_border.lock().unwrap_or_else(|p| p.into_inner()) {
+            border.hide();
+        }
     }
 
     pub fn now_ms(&self) -> u64 {
@@ -286,10 +378,10 @@ impl CadenceRuntime {
     fn is_own_focused(&self) -> bool {
         #[cfg(windows)]
         {
-            let own = self.own_ctx.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let insp = Win32WindowInspector::new(own.own_pid);
-            // Zero SendMessage / GetWindowTextW call — completely deadlock-free!
-            insp.is_own_foreground(&own.own_hwnds)
+            let ctx = self.own_ctx.lock().unwrap_or_else(|p| p.into_inner());
+            let insp = Win32WindowInspector::new(ctx.own_pid);
+            // Zero SendMessage / GetWindowTextW / heap clone - completely deadlock-free!
+            insp.is_own_foreground(&ctx.own_hwnds)
         }
         #[cfg(not(windows))]
         {
@@ -366,6 +458,9 @@ impl CadenceRuntime {
     }
 
     pub fn emit_telemetry(&self, force: bool) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
         let now = self.now_ms();
         let last = self.counters.last_emit_ms.load(Ordering::Relaxed);
         if !force && now.saturating_sub(last) < 40 {
@@ -373,10 +468,12 @@ impl CadenceRuntime {
         }
         self.counters.last_emit_ms.store(now, Ordering::Relaxed);
         let snap = self.snapshot();
-        let _ = self.app.emit("cadence:telemetry", &snap);
+        if self.should_emit_to_webview() {
+            let _ = self.app.emit("cadence:telemetry", &snap);
+        }
 
         // Schedule tray tooltip asynchronously on the main thread (NON-BLOCKING)
-        // and ONLY when the tooltip text actually changes — eliminates Deadlock #1!
+        // and ONLY when the tooltip text actually changes.
         let tip = if snap.mouse_running || snap.keyboard_running || snap.macro_running {
             format!("Cadence - Active ({})", snap.active_profile_name)
         } else if snap.macro_recording {
@@ -404,6 +501,9 @@ impl CadenceRuntime {
     }
 
     pub fn emit_pulse(&self, kind: &str, code: &str, vk: Option<u16>) {
+        if !self.should_emit_to_webview() {
+            return;
+        }
         let now = self.now_ms();
         let last = self.counters.last_pulse_ms.load(Ordering::Relaxed);
         if now.saturating_sub(last) < 40 {
@@ -422,6 +522,9 @@ impl CadenceRuntime {
     }
 
     pub fn emit_hold_state(&self, kind: &str, code: &str, vk: Option<u16>, pressed: bool) {
+        if !self.should_emit_to_webview() {
+            return;
+        }
         let _ = self.app.emit(
             "cadence:pulse",
             InputPulse {
@@ -477,10 +580,46 @@ impl CadenceRuntime {
                     let mut rec_stop_armed = false;
                     let mut last_poll = Instant::now();
                     while !stop_flag.load(Ordering::Acquire) {
-                        match rx.recv_timeout(Duration::from_millis(50)) {
+                        let any_running_hint = rt.counters.mouse_running.load(Ordering::Relaxed)
+                            || rt.counters.keyboard_running.load(Ordering::Relaxed)
+                            || rt.counters.macro_running.load(Ordering::Relaxed);
+                        let is_recording_hint = rt.counters.macro_recording.load(Ordering::Relaxed);
+                        let is_counting_hint = rt
+                            .record_session
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .countdown_remaining
+                            .is_some();
+                        let in_capture_hint = !matches!(
+                            rt.trigger_sm
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .capture_mode(),
+                            CaptureRequest::None
+                        );
+                        let is_active_state =
+                            any_running_hint || is_recording_hint || is_counting_hint || in_capture_hint;
+                        let timeout = if is_active_state {
+                            Duration::from_millis(50)
+                        } else {
+                            Duration::from_millis(250)
+                        };
+
+                        match rx.recv_timeout(timeout) {
                             Ok(event) => rt.handle_raw_event(event),
                             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                        }
+
+                        if stop_flag.load(Ordering::Acquire) {
+                            break;
+                        }
+
+                        // Skip background polling completely while idle.
+                        if !is_active_state {
+                            panic_was_down = false;
+                            rec_stop_armed = false;
+                            continue;
                         }
 
                         // Always run backup GetAsyncKeyState polling on a fixed 40ms cadence
@@ -617,71 +756,8 @@ impl CadenceRuntime {
         #[cfg(windows)]
         if capture_is_pick {
             if let RawInputEvent::MouseMove { x, y } = event {
-                if let Some(ref ret) = *self.reticle.lock().unwrap_or_else(|p| p.into_inner()) {
-                    ret.show_at(x, y);
-                }
+                self.show_reticle_at(x, y);
                 return;
-            }
-        }
-
-        // Live GUI hardware preview when enabled and user presses real keys/mouse buttons.
-        let preview_enabled = self
-            .store
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .ui
-            .live_gui_preview;
-        if preview_enabled && !capture_is_pick {
-            match &event {
-                RawInputEvent::KeyDown { vk, .. } if own_focused => {
-                    let _ = self.app.emit(
-                        "cadence:live-input",
-                        InputPulse {
-                            kind: "key".to_string(),
-                            code: vk_to_label(*vk),
-                            vk: Some(*vk),
-                            pressed: Some(true),
-                        },
-                    );
-                }
-                RawInputEvent::KeyUp { vk, .. } => {
-                    let _ = self.app.emit(
-                        "cadence:live-input",
-                        InputPulse {
-                            kind: "key".to_string(),
-                            code: vk_to_label(*vk),
-                            vk: Some(*vk),
-                            pressed: Some(false),
-                        },
-                    );
-                }
-                RawInputEvent::MouseDown { button_vk, .. } if own_focused => {
-                    if let Some(code) = mouse_vk_to_code(*button_vk) {
-                        let _ = self.app.emit(
-                            "cadence:live-input",
-                            InputPulse {
-                                kind: "mouse".to_string(),
-                                code: code.to_string(),
-                                vk: None,
-                                pressed: Some(true),
-                            },
-                        );
-                    }
-                }
-                RawInputEvent::MouseUp { button_vk, .. } => {
-                    if let Some(code) = mouse_vk_to_code(*button_vk) {
-                        let _ = self.app.emit(
-                            "cadence:live-input",
-                            InputPulse {
-                                kind: "mouse".to_string(),
-                                code: code.to_string(),
-                                vk: None,
-                                pressed: Some(false),
-                            },
-                        );
-                    }
-                }
-                _ => {}
             }
         }
 
@@ -817,18 +893,21 @@ impl CadenceRuntime {
     fn sync_hook_capture_mode(&self) {
         #[cfg(windows)]
         {
-            let mode = {
+            let (mode, need_lr_mouse) = {
                 let sm = self.trigger_sm.lock().unwrap_or_else(|p| p.into_inner());
-                match sm.capture_mode() {
+                let rec = self.counters.macro_recording.load(Ordering::Acquire);
+                let m = match sm.capture_mode() {
                     CaptureRequest::None => HOOK_MODE_NORMAL,
                     CaptureRequest::Hotkey { .. } | CaptureRequest::TargetKey => {
                         HOOK_MODE_CAPTURE_KEY
                     }
                     CaptureRequest::PickPoint => HOOK_MODE_PICK_POINT,
-                }
+                };
+                (m, m == HOOK_MODE_PICK_POINT || rec)
             };
             if let Some(ref ht) = *self.hook_thread.lock().unwrap_or_else(|p| p.into_inner()) {
                 ht.set_capture_mode(mode);
+                ht.set_need_lr_mouse(need_lr_mouse);
             }
         }
     }
@@ -844,12 +923,10 @@ impl CadenceRuntime {
                     _ => (false, (0, 0)),
                 }
             };
-            if let Some(ref ret) = *self.reticle.lock().unwrap_or_else(|p| p.into_inner()) {
-                if show {
-                    ret.show_at(pos.0, pos.1);
-                } else {
-                    ret.hide();
-                }
+            if show {
+                self.show_reticle_at(pos.0, pos.1);
+            } else {
+                self.hide_reticle();
             }
         }
     }
@@ -865,9 +942,7 @@ impl CadenceRuntime {
         if is_pick {
             let insp = Win32WindowInspector::new(std::process::id());
             if let Some((x, y)) = insp.cursor_position() {
-                if let Some(ref ret) = *self.reticle.lock().unwrap_or_else(|p| p.into_inner()) {
-                    ret.show_at(x, y);
-                }
+                self.show_reticle_at(x, y);
             }
         }
         self.emit_telemetry(true);
@@ -914,18 +989,30 @@ impl CadenceRuntime {
     }
 
     pub fn cancel_macro_countdown(&self) {
-        let mut sess = self.record_session.lock().unwrap_or_else(|p| p.into_inner());
-        sess.cancel_countdown.store(true, Ordering::Release);
-        sess.countdown_remaining = None;
-        drop(sess);
-        #[cfg(windows)]
-        if let Some(ref b) = *self.rec_border.lock().unwrap_or_else(|p| p.into_inner()) {
-            b.hide();
+        {
+            let mut sess = self.record_session.lock().unwrap_or_else(|p| p.into_inner());
+            sess.cancel_countdown.store(true, Ordering::Release);
+            sess.countdown_remaining = None;
         }
+        let prev = self
+            .countdown_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(h) = prev {
+            if h.thread().id() != thread::current().id() {
+                let _ = h.join();
+            }
+        }
+        #[cfg(windows)]
+        self.hide_rec_border();
         self.emit_telemetry(true);
     }
 
     pub fn start_macro_recording_session(self: &Arc<Self>, opts: MacroRecordSessionOptions) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
         self.cancel_macro_countdown();
         // Mutual exclusion: stop any running clicker/macro before recording.
         self.stop_all();
@@ -938,7 +1025,8 @@ impl CadenceRuntime {
             return;
         }
 
-        let (active_macro_id, updated_store) = {
+        let updated_store = {
+            let _save_guard = self.save_lock.lock().unwrap_or_else(|p| p.into_inner());
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             let active_id = {
                 let mc = &mut store.active_profile_mut().macro_config;
@@ -950,9 +1038,12 @@ impl CadenceRuntime {
                 mc.record_countdown_secs = opts.countdown_secs.min(10);
                 mc.active_macro_id.clone()
             };
-            (active_id, store.clone())
+            let snap = store.clone();
+            drop(store);
+            let _ = ProfileStorage::save_atomic(&self.config_path, &snap);
+            (active_id, snap)
         };
-        let _ = ProfileStorage::save_atomic(&self.config_path, &updated_store);
+        let (active_macro_id, updated_store) = updated_store;
         let _ = self.app.emit("cadence:store-updated", &updated_store);
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -986,7 +1077,7 @@ impl CadenceRuntime {
         let record_mouse_moves = opts.record_mouse_moves;
         self.emit_telemetry(true);
 
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("cadence-rec-countdown".to_string())
             .spawn(move || {
                 for rem in (1..=countdown).rev() {
@@ -1001,15 +1092,15 @@ impl CadenceRuntime {
                         sess.countdown_remaining = Some(rem);
                     }
                     #[cfg(windows)]
-                    if let Some(ref b) = *rt.rec_border.lock().unwrap_or_else(|p| p.into_inner()) {
+                    {
                         if mode == MacroRecordMode::Window {
                             if let Some(h) = target_hwnd {
-                                b.show_window(h);
+                                rt.show_rec_border_window(h);
                             } else {
-                                b.show_screen();
+                                rt.show_rec_border_screen();
                             }
                         } else {
-                            b.show_screen();
+                            rt.show_rec_border_screen();
                         }
                     }
                     rt.emit_telemetry(true);
@@ -1031,6 +1122,10 @@ impl CadenceRuntime {
                 rt.begin_recording_now(mode, target_hwnd, record_delays, record_mouse_moves);
             })
             .ok();
+        *self
+            .countdown_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = handle;
     }
 
     fn begin_recording_now(
@@ -1040,6 +1135,9 @@ impl CadenceRuntime {
         record_delays: bool,
         record_mouse_moves: bool,
     ) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
         #[cfg(windows)]
         {
             if mode == MacroRecordMode::Window {
@@ -1055,27 +1153,26 @@ impl CadenceRuntime {
                     }
                 }
             }
-            if let Some(ref b) = *self.rec_border.lock().unwrap_or_else(|p| p.into_inner()) {
-                if mode == MacroRecordMode::Window {
-                    if let Some(h) = target_hwnd {
-                        b.show_window(h);
-                    } else {
-                        b.show_screen();
-                    }
+            if mode == MacroRecordMode::Window {
+                if let Some(h) = target_hwnd {
+                    self.show_rec_border_window(h);
                 } else {
-                    b.show_screen();
+                    self.show_rec_border_screen();
                 }
+            } else {
+                self.show_rec_border_screen();
             }
         }
         {
             let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
             rec.start(record_delays, record_mouse_moves);
         }
+        self.counters.macro_recording.store(true, Ordering::Release);
         #[cfg(windows)]
         if let Some(ref ht) = *self.hook_thread.lock().unwrap_or_else(|p| p.into_inner()) {
             ht.set_record_moves(record_mouse_moves);
+            ht.set_need_lr_mouse(true);
         }
-        self.counters.macro_recording.store(true, Ordering::Release);
         self.emit_telemetry(true);
     }
 
@@ -1093,16 +1190,32 @@ impl CadenceRuntime {
                 sess.as_block,
             )
         };
-        #[cfg(windows)]
-        {
-            if let Some(ref b) = *self.rec_border.lock().unwrap_or_else(|p| p.into_inner()) {
-                b.hide();
-            }
-            if let Some(ref ht) = *self.hook_thread.lock().unwrap_or_else(|p| p.into_inner()) {
-                ht.set_record_moves(false);
+        let prev_cd = self
+            .countdown_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(h) = prev_cd {
+            if h.thread().id() != thread::current().id() {
+                let _ = h.join();
             }
         }
         self.counters.macro_recording.store(false, Ordering::Release);
+        #[cfg(windows)]
+        {
+            self.hide_rec_border();
+            let need_lr = matches!(
+                self.trigger_sm
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .capture_mode(),
+                CaptureRequest::PickPoint
+            );
+            if let Some(ref ht) = *self.hook_thread.lock().unwrap_or_else(|p| p.into_inner()) {
+                ht.set_record_moves(false);
+                ht.set_need_lr_mouse(need_lr);
+            }
+        }
         let mut steps = {
             let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
             compact_recorded_steps(rec.stop())
@@ -1128,6 +1241,7 @@ impl CadenceRuntime {
             steps = vec![block];
         }
         if !steps.is_empty() {
+            let _save_guard = self.save_lock.lock().unwrap_or_else(|p| p.into_inner());
             let updated_store = {
                 let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
                 let dest_id = target_macro_id
@@ -1171,20 +1285,35 @@ impl CadenceRuntime {
     }
 
     pub fn toggle_module(self: &Arc<Self>, kind: ModuleKind) -> TelemetrySnapshot {
+        let _lc = self
+            .worker_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let is_running = match kind {
             ModuleKind::Mouse => self.counters.mouse_running.load(Ordering::Acquire),
             ModuleKind::Keyboard => self.counters.keyboard_running.load(Ordering::Acquire),
             ModuleKind::Macro => self.counters.macro_running.load(Ordering::Acquire),
         };
         if is_running {
-            self.stop_module(kind);
+            self.stop_module_locked(kind);
         } else {
-            self.start_module(kind);
+            self.start_module_locked(kind);
         }
         self.snapshot()
     }
 
     pub fn start_module(self: &Arc<Self>, kind: ModuleKind) {
+        let _lc = self
+            .worker_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.start_module_locked(kind);
+    }
+
+    fn start_module_locked(self: &Arc<Self>, kind: ModuleKind) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
         if kind == ModuleKind::Macro {
             let busy_rec = self.counters.macro_recording.load(Ordering::Acquire)
                 || self
@@ -1197,7 +1326,7 @@ impl CadenceRuntime {
                 return;
             }
         }
-        self.stop_module(kind);
+        self.stop_module_locked(kind);
         match kind {
             ModuleKind::Mouse => self.spawn_mouse_worker(),
             ModuleKind::Keyboard => self.spawn_keyboard_worker(),
@@ -1228,6 +1357,14 @@ impl CadenceRuntime {
     }
 
     pub fn stop_module(&self, kind: ModuleKind) {
+        let _lc = self
+            .worker_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.stop_module_locked(kind);
+    }
+
+    fn stop_module_locked(&self, kind: ModuleKind) {
         match kind {
             ModuleKind::Mouse => {
                 self.counters.mouse_running.store(false, Ordering::Release);
@@ -1250,7 +1387,9 @@ impl CadenceRuntime {
             ModuleKind::Macro => {
                 self.counters.macro_running.store(false, Ordering::Release);
                 *self.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                let _ = self.app.emit("cadence:macro-step", Option::<usize>::None);
+                if self.should_emit_to_webview() {
+                    let _ = self.app.emit("cadence:macro-step", Option::<usize>::None);
+                }
                 let worker = self.macro_worker.lock().unwrap_or_else(|p| p.into_inner()).take();
                 if let Some(w) = worker {
                     w.join();
@@ -1268,9 +1407,15 @@ impl CadenceRuntime {
 
     pub fn stop_all(&self) {
         self.request_stop_all_nonblocking();
-        self.stop_module(ModuleKind::Mouse);
-        self.stop_module(ModuleKind::Keyboard);
-        self.stop_module(ModuleKind::Macro);
+        {
+            let _lc = self
+                .worker_lifecycle_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            self.stop_module_locked(ModuleKind::Mouse);
+            self.stop_module_locked(ModuleKind::Keyboard);
+            self.stop_module_locked(ModuleKind::Macro);
+        }
         if self.counters.macro_recording.load(Ordering::Acquire) {
             let _ = self.stop_macro_recording();
         }
@@ -1280,6 +1425,8 @@ impl CadenceRuntime {
 
     fn spawn_mouse_worker(self: &Arc<Self>) {
         let rt = Arc::clone(self);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let flag_clone = Arc::clone(&stop_flag);
         let stop_signal = Arc::new((Mutex::new(false), Condvar::new()));
         let sig_clone = Arc::clone(&stop_signal);
         self.counters.mouse_running.store(true, Ordering::Release);
@@ -1304,7 +1451,7 @@ impl CadenceRuntime {
                 #[cfg(windows)]
                 let mut held_mouse: Option<HeldMouse> = None;
 
-                while !*sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                while !flag_clone.load(Ordering::Acquire) {
                     let (cfg, target, own) = {
                         let s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
                         let p = s.active_profile();
@@ -1487,6 +1634,7 @@ impl CadenceRuntime {
                                 );
                             }
                             let sig_sleep = Arc::clone(&sig_clone);
+                            let flag_sleep = Arc::clone(&flag_clone);
                             execute_mouse_tick(
                                 &cfg,
                                 &target,
@@ -1497,6 +1645,7 @@ impl CadenceRuntime {
                                     let _ = sleep_hybrid_interruptible(
                                         Duration::from_millis(ms),
                                         &sig_sleep,
+                                        &flag_sleep,
                                     );
                                 },
                             )
@@ -1505,7 +1654,7 @@ impl CadenceRuntime {
                     #[cfg(not(windows))]
                     let outcome = TickOutcome::Executed;
 
-                    if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                    if flag_clone.load(Ordering::Acquire) {
                         break;
                     }
 
@@ -1526,7 +1675,11 @@ impl CadenceRuntime {
                         }
                         TickOutcome::GuardBlocked(reason) => {
                             rt.set_guard(reason);
-                            if !sleep_hybrid_interruptible(Duration::from_millis(80), &sig_clone) {
+                            if !sleep_hybrid_interruptible(
+                                Duration::from_millis(80),
+                                &sig_clone,
+                                &flag_clone,
+                            ) {
                                 break;
                             }
                             continue;
@@ -1545,7 +1698,11 @@ impl CadenceRuntime {
                         )
                     };
 
-                    if !sleep_hybrid_interruptible(Duration::from_millis(wait_ms), &sig_clone) {
+                    if !sleep_hybrid_interruptible(
+                        Duration::from_millis(wait_ms),
+                        &sig_clone,
+                        &flag_clone,
+                    ) {
                         break;
                     }
                 }
@@ -1561,6 +1718,7 @@ impl CadenceRuntime {
             .ok();
 
         *self.mouse_worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(WorkerHandle {
+            stop_flag,
             stop_signal,
             handle,
         });
@@ -1568,6 +1726,8 @@ impl CadenceRuntime {
 
     fn spawn_keyboard_worker(self: &Arc<Self>) {
         let rt = Arc::clone(self);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let flag_clone = Arc::clone(&stop_flag);
         let stop_signal = Arc::new((Mutex::new(false), Condvar::new()));
         let sig_clone = Arc::clone(&stop_signal);
         self.counters.keyboard_running.store(true, Ordering::Release);
@@ -1591,7 +1751,7 @@ impl CadenceRuntime {
                 let mut limits = LimitTracker::new(initial_stop, start_ms);
                 let mut held_vk: Option<u16> = None;
 
-                while !*sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                while !flag_clone.load(Ordering::Acquire) {
                     let (cfg, target, own) = {
                         let s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
                         let p = s.active_profile();
@@ -1665,6 +1825,7 @@ impl CadenceRuntime {
                                 rt.emit_hold_state("key", &vk_to_label(prev), Some(prev), false);
                             }
                             let sig_sleep = Arc::clone(&sig_clone);
+                            let flag_sleep = Arc::clone(&flag_clone);
                             execute_keyboard_tick(
                                 &cfg,
                                 &target,
@@ -1675,6 +1836,7 @@ impl CadenceRuntime {
                                     let _ = sleep_hybrid_interruptible(
                                         Duration::from_millis(ms),
                                         &sig_sleep,
+                                        &flag_sleep,
                                     );
                                 },
                             )
@@ -1683,7 +1845,7 @@ impl CadenceRuntime {
                     #[cfg(not(windows))]
                     let outcome = TickOutcome::Executed;
 
-                    if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                    if flag_clone.load(Ordering::Acquire) {
                         break;
                     }
 
@@ -1699,7 +1861,11 @@ impl CadenceRuntime {
                         }
                         TickOutcome::GuardBlocked(reason) => {
                             rt.set_guard(reason);
-                            if !sleep_hybrid_interruptible(Duration::from_millis(80), &sig_clone) {
+                            if !sleep_hybrid_interruptible(
+                                Duration::from_millis(80),
+                                &sig_clone,
+                                &flag_clone,
+                            ) {
                                 break;
                             }
                             continue;
@@ -1718,7 +1884,11 @@ impl CadenceRuntime {
                         )
                     };
 
-                    if !sleep_hybrid_interruptible(Duration::from_millis(wait_ms), &sig_clone) {
+                    if !sleep_hybrid_interruptible(
+                        Duration::from_millis(wait_ms),
+                        &sig_clone,
+                        &flag_clone,
+                    ) {
                         break;
                     }
                 }
@@ -1738,6 +1908,7 @@ impl CadenceRuntime {
             .ok();
 
         *self.keyboard_worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(WorkerHandle {
+            stop_flag,
             stop_signal,
             handle,
         });
@@ -1745,6 +1916,8 @@ impl CadenceRuntime {
 
     fn spawn_macro_worker(self: &Arc<Self>) {
         let rt = Arc::clone(self);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let flag_clone = Arc::clone(&stop_flag);
         let stop_signal = Arc::new((Mutex::new(false), Condvar::new()));
         let sig_clone = Arc::clone(&stop_signal);
         self.counters.macro_running.store(true, Ordering::Release);
@@ -1781,28 +1954,41 @@ impl CadenceRuntime {
                 #[cfg(windows)]
                 let tracking = TrackingInjector::new(&injector);
                 'outer: loop {
-                    if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                    if flag_clone.load(Ordering::Acquire) {
                         break;
                     }
                     for (idx, step) in script.steps.iter().enumerate() {
-                        if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                        if flag_clone.load(Ordering::Acquire) {
                             break 'outer;
                         }
                         if !step.is_enabled() {
                             continue;
                         }
                         *rt.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = Some(idx);
-                        // Unthrottled per-step event so EVERY executed row flashes green in real time.
-                        let _ = rt.app.emit("cadence:macro-step", Some(idx));
+                        // Throttle step-highlight IPC to max 30 Hz so 0ms Loop macros cannot flood WebView2.
+                        if rt.should_emit_to_webview() {
+                            let now_step = rt.now_ms();
+                            let prev_step = rt
+                                .counters
+                                .last_macro_step_emit_ms
+                                .load(Ordering::Relaxed);
+                            if now_step.saturating_sub(prev_step) >= 33 {
+                                rt.counters
+                                    .last_macro_step_emit_ms
+                                    .store(now_step, Ordering::Relaxed);
+                                let _ = rt.app.emit("cadence:macro-step", Some(idx));
+                            }
+                        }
 
                         loop {
-                            if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                            if flag_clone.load(Ordering::Acquire) {
                                 break 'outer;
                             }
                             #[cfg(windows)]
                             let out = {
                                 let sig_sleep = Arc::clone(&sig_clone);
-                                let sig_stop = Arc::clone(&sig_clone);
+                                let flag_sleep = Arc::clone(&flag_clone);
+                                let flag_stop = Arc::clone(&flag_clone);
                                 let jitter_on = script.jitter_enabled;
                                 let jitter_ms = script.jitter_ms;
                                 let exec_ctx = MacroExecContext {
@@ -1828,15 +2014,16 @@ impl CadenceRuntime {
                                         let _ = sleep_hybrid_interruptible(
                                             Duration::from_millis(wait),
                                             &sig_sleep,
+                                            &flag_sleep,
                                         );
                                     },
-                                    || *sig_stop.0.lock().unwrap_or_else(|p| p.into_inner()),
+                                    || flag_stop.load(Ordering::Acquire),
                                 )
                             };
                             #[cfg(not(windows))]
                             let out = TickOutcome::Executed;
 
-                            if *sig_clone.0.lock().unwrap_or_else(|p| p.into_inner()) {
+                            if flag_clone.load(Ordering::Acquire) {
                                 break 'outer;
                             }
 
@@ -1866,6 +2053,7 @@ impl CadenceRuntime {
                                     if !sleep_hybrid_interruptible(
                                         Duration::from_millis(100),
                                         &sig_clone,
+                                        &flag_clone,
                                     ) {
                                         break 'outer;
                                     }
@@ -1888,13 +2076,16 @@ impl CadenceRuntime {
                 tracking.release_all_held();
 
                 *rt.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                let _ = rt.app.emit("cadence:macro-step", Option::<usize>::None);
+                if rt.should_emit_to_webview() {
+                    let _ = rt.app.emit("cadence:macro-step", Option::<usize>::None);
+                }
                 rt.counters.macro_running.store(false, Ordering::Release);
                 rt.emit_telemetry(true);
             })
             .ok();
 
         *self.macro_worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(WorkerHandle {
+            stop_flag,
             stop_signal,
             handle,
         });
@@ -1963,6 +2154,7 @@ impl CadenceRuntime {
             let _ = hud_win.set_ignore_cursor_events(hud_cfg.click_through);
             #[cfg(windows)]
             {
+                crate::platform::webview_mem_win32::set_webview_low_memory(&hud_win);
                 // Apply WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW AFTER set_ignore_cursor_events
                 // so tao 0.38's GWL_EXSTYLE rewrite does not wipe them out.
                 apply_hud_exstyles(&hud_win);
@@ -1985,20 +2177,10 @@ impl CadenceRuntime {
     }
 
     pub fn shutdown(&self) {
-        self.cancel_macro_countdown();
-        self.request_stop_all_nonblocking();
-        self.dispatcher_stop.store(true, Ordering::Release);
-        #[cfg(windows)]
-        {
-            if let Ok(g) = self.hook_thread.lock() {
-                if let Some(ref ht) = *g {
-                    ht.request_stop();
-                }
-            }
+        if self.shutting_down.swap(true, Ordering::AcqRel) {
+            return;
         }
-        self.stop_module(ModuleKind::Mouse);
-        self.stop_module(ModuleKind::Keyboard);
-        self.stop_module(ModuleKind::Macro);
+        self.dispatcher_stop.store(true, Ordering::Release);
         #[cfg(windows)]
         {
             let hook = self
@@ -2009,6 +2191,29 @@ impl CadenceRuntime {
             if let Some(mut ht) = hook {
                 ht.stop();
             }
+        }
+        // Join dispatcher BEFORE stopping workers so it can never spawn a new worker mid-shutdown.
+        let disp = self
+            .dispatcher_handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(h) = disp {
+            let _ = h.join();
+        }
+        self.cancel_macro_countdown();
+        self.request_stop_all_nonblocking();
+        {
+            let _lc = self
+                .worker_lifecycle_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            self.stop_module_locked(ModuleKind::Mouse);
+            self.stop_module_locked(ModuleKind::Keyboard);
+            self.stop_module_locked(ModuleKind::Macro);
+        }
+        #[cfg(windows)]
+        {
             let ret = self
                 .reticle
                 .lock()
@@ -2025,14 +2230,6 @@ impl CadenceRuntime {
             if let Some(mut b) = border {
                 b.shutdown();
             }
-        }
-        let handle = self
-            .dispatcher_handle
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        if let Some(h) = handle {
-            let _ = h.join();
         }
     }
 
@@ -2065,16 +2262,6 @@ impl CadenceRuntime {
     }
 }
 
-fn mouse_vk_to_code(button_vk: u16) -> Option<&'static str> {
-    match button_vk {
-        0x01 => Some("left"),
-        0x02 => Some("right"),
-        0x04 => Some("middle"),
-        _ => None,
-    }
-}
-
-#[cfg(windows)]
 fn mouse_button_to_code(button: MouseButtonKind) -> &'static str {
     match button {
         MouseButtonKind::Left => "left",

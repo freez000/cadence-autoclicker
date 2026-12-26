@@ -428,6 +428,9 @@ impl MacroProfileConfig {
         if self.macros.is_empty() {
             self.macros.push(MacroScript::new_empty("macro-1", "Sequence 1"));
         }
+        if self.macros.len() > 200 {
+            self.macros.truncate(200);
+        }
         self.record_countdown_secs = self.record_countdown_secs.min(10);
         for m in &mut self.macros {
             m.sanitize();

@@ -4,6 +4,21 @@ All notable changes to Cadence are documented in this file.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Changed default `minimize_to_tray` to `false` so clicking `X` or pressing `Alt+F4` exits Cadence cleanly by default (still toggleable in **Settings -> System**).
+- Enabled WebView2 low-memory target level on startup/HUD creation and `TrySuspend()` / `Resume()` when hiding or restoring from the system tray.
+- Lazy-initialized the Win32 target reticle and recording border overlays on first use instead of spawning them eagerly at startup.
+
+### Fixed
+- Eliminated the `cadence:live-input` IPC flood on every click and OS-wide key/mouse release, reducing WebView2 `TreePriv` growth across 100 rapid clicks by ~66% and keeping the Rust core flat at ~5.3 MB.
+- Isolated live 3D mouse/keyboard press state into `inputVisualStore` (no full-tree `MainWindow` re-renders on clicks), memoized `Mouse3DStage` SVG/triggers and `Keyboard3DStage`, removed permanent `will-change: transform` GPU layers from all 104 keycaps, and switched trigger press transitions to compositor-only `transform`.
+- Scoped live GUI preview to the active tab and ignored Titlebar clicks so clicking `X` or `Minimize` never animates the 3D mouse.
+- Fixed unclosable UI states: positioned `.modal-scrim` below the 44px Titlebar, destroyed the Floating HUD window when closing `main` or quitting, prevented `HOOK_MODE_CAPTURE_KEY` from swallowing `Alt+F4`, stopped hooks from swallowing input on full channels, prevented `macro_step:` captures from getting stuck on mouse buttons, read `minimize_to_tray` lock-free in `CloseRequested`, and temporarily dropped `always_on_top` while native Explorer dialogs are open.
+- Hardened concurrency and storage: added `Drop` + `stop_flag` + lifecycle mutex to worker handles, made `shutdown()` idempotent and joined hook/dispatcher/countdown threads before workers, throttled `cadence:macro-step` IPC to 30 Hz, debounced slider `save_store` writes, parsed JSON outside the store lock, added unique temp-file sequencing for concurrent atomic saves, capped raw recorded steps and profile/macro counts, and fixed `HudOverlay` early-unmount listener cleanup.
+- Fixed `acquire_single_instance` to verify the matched window belongs to `cadence.exe`, fixed inverted `MacroTab` step-enable `aria-label`, cleared stray characters in Quick Sequence input, pruned stale `expandedIds`/`showAllPointsIds`, and stopped browser-mode `importProfile` from silently resetting on invalid JSON.
+
 ## [0.4.4] - 2026-12-21
 
 ### Fixed

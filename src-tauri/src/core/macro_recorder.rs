@@ -3,6 +3,8 @@ use crate::models::{ClickKind, MacroStep, MouseButtonKind, MousePathPoint};
 use super::timing::vk_to_label;
 use super::trigger::RawInputEvent;
 
+pub const MAX_RECORDED_RAW_STEPS: usize = 4_000;
+
 pub struct MacroRecorder {
     recording: bool,
     record_delays: bool,
@@ -90,7 +92,7 @@ impl MacroRecorder {
     }
 
     pub fn record(&mut self, event: &RawInputEvent, now_ms: u64, ignore_vk: Option<u16>) {
-        if !self.recording {
+        if !self.recording || self.steps.len() >= MAX_RECORDED_RAW_STEPS {
             return;
         }
 
@@ -629,5 +631,23 @@ mod tests {
         assert_eq!(steps.len(), 4);
         assert!(matches!(steps[2], MacroStep::KeyUp { vk: 0x57, .. }));
         assert!(matches!(steps[3], MacroStep::KeyUp { vk: 0x11, .. }));
+    }
+
+    #[test]
+    fn caps_recorded_raw_steps_to_prevent_unbounded_memory_growth() {
+        let mut rec = MacroRecorder::default();
+        rec.start(false, true);
+        for i in 0..(MAX_RECORDED_RAW_STEPS + 500) {
+            rec.record(
+                &RawInputEvent::MouseMove {
+                    x: i as i32,
+                    y: i as i32,
+                },
+                (i as u64) * 25,
+                None,
+            );
+        }
+        let steps = rec.stop();
+        assert_eq!(steps.len(), MAX_RECORDED_RAW_STEPS);
     }
 }

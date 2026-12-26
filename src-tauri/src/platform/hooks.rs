@@ -26,6 +26,7 @@ struct HookGlobals {
     tx: Sender<RawInputEvent>,
     capture_mode: Arc<AtomicU8>,
     record_moves: Arc<AtomicBool>,
+    need_lr_mouse: Arc<AtomicBool>,
     mod_lctrl: AtomicBool,
     mod_rctrl: AtomicBool,
     mod_lalt: AtomicBool,
@@ -41,6 +42,7 @@ pub struct GlobalHookThread {
     thread_id: Arc<AtomicU32>,
     capture_mode: Arc<AtomicU8>,
     record_moves: Arc<AtomicBool>,
+    need_lr_mouse: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -48,6 +50,7 @@ impl GlobalHookThread {
     pub fn start(tx: Sender<RawInputEvent>) -> Result<Self, String> {
         let capture_mode = Arc::new(AtomicU8::new(HOOK_MODE_NORMAL));
         let record_moves = Arc::new(AtomicBool::new(false));
+        let need_lr_mouse = Arc::new(AtomicBool::new(false));
         let thread_id = Arc::new(AtomicU32::new(0));
 
         if HOOK_GLOBALS
@@ -55,6 +58,7 @@ impl GlobalHookThread {
                 tx,
                 capture_mode: Arc::clone(&capture_mode),
                 record_moves: Arc::clone(&record_moves),
+                need_lr_mouse: Arc::clone(&need_lr_mouse),
                 mod_lctrl: AtomicBool::new(false),
                 mod_rctrl: AtomicBool::new(false),
                 mod_lalt: AtomicBool::new(false),
@@ -115,6 +119,7 @@ impl GlobalHookThread {
                 thread_id,
                 capture_mode,
                 record_moves,
+                need_lr_mouse,
                 handle: Some(handle),
             }),
             Ok(Err(e)) => {
@@ -134,6 +139,10 @@ impl GlobalHookThread {
 
     pub fn set_record_moves(&self, enabled: bool) {
         self.record_moves.store(enabled, Ordering::Release);
+    }
+
+    pub fn set_need_lr_mouse(&self, enabled: bool) {
+        self.need_lr_mouse.store(enabled, Ordering::Release);
     }
 
     pub fn request_stop(&self) {
@@ -227,14 +236,24 @@ unsafe extern "system" fn kb_hook_proc(n_code: i32, w_param: WPARAM, l_param: LP
         let ctrl = g.mod_lctrl.load(Ordering::Relaxed) || g.mod_rctrl.load(Ordering::Relaxed);
         let alt = g.mod_lalt.load(Ordering::Relaxed) || g.mod_ralt.load(Ordering::Relaxed);
         let shift = g.mod_lshift.load(Ordering::Relaxed) || g.mod_rshift.load(Ordering::Relaxed);
-        let _ = g.tx.try_send(RawInputEvent::KeyDown {
-            vk,
-            extended,
-            ctrl,
-            alt,
-            shift,
-        });
-        if mode == HOOK_MODE_CAPTURE_KEY && !matches!(vk, 0x10..=0x12 | 0xA0..=0xA5) {
+        let is_alt_f4 = vk == 0x73 && alt;
+        if mode == HOOK_MODE_CAPTURE_KEY && is_alt_f4 {
+            return CallNextHookEx(None, n_code, w_param, l_param);
+        }
+        let sent = g
+            .tx
+            .try_send(RawInputEvent::KeyDown {
+                vk,
+                extended,
+                ctrl,
+                alt,
+                shift,
+            })
+            .is_ok();
+        if mode == HOOK_MODE_CAPTURE_KEY
+            && !matches!(vk, 0x10..=0x12 | 0xA0..=0xA5)
+            && sent
+        {
             return LRESULT(1);
         }
     } else if is_up {
@@ -275,43 +294,57 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
             }
         }
         WM_LBUTTONDOWN => {
-            let _ = g.tx.try_send(RawInputEvent::MouseDown {
-                button_vk: 0x01,
-                x,
-                y,
-            });
-            if mode == HOOK_MODE_PICK_POINT {
-                return LRESULT(1);
+            if g.need_lr_mouse.load(Ordering::Relaxed) || mode == HOOK_MODE_PICK_POINT {
+                let sent = g
+                    .tx
+                    .try_send(RawInputEvent::MouseDown {
+                        button_vk: 0x01,
+                        x,
+                        y,
+                    })
+                    .is_ok();
+                if mode == HOOK_MODE_PICK_POINT && sent {
+                    return LRESULT(1);
+                }
             }
         }
         WM_LBUTTONUP => {
-            let _ = g.tx.try_send(RawInputEvent::MouseUp {
-                button_vk: 0x01,
-                x,
-                y,
-            });
+            if g.need_lr_mouse.load(Ordering::Relaxed) || mode == HOOK_MODE_PICK_POINT {
+                let _ = g.tx.try_send(RawInputEvent::MouseUp {
+                    button_vk: 0x01,
+                    x,
+                    y,
+                });
+            }
         }
         WM_RBUTTONDOWN => {
-            let _ = g.tx.try_send(RawInputEvent::MouseDown {
-                button_vk: 0x02,
-                x,
-                y,
-            });
+            if g.need_lr_mouse.load(Ordering::Relaxed) {
+                let _ = g.tx.try_send(RawInputEvent::MouseDown {
+                    button_vk: 0x02,
+                    x,
+                    y,
+                });
+            }
         }
         WM_RBUTTONUP => {
-            let _ = g.tx.try_send(RawInputEvent::MouseUp {
-                button_vk: 0x02,
-                x,
-                y,
-            });
+            if g.need_lr_mouse.load(Ordering::Relaxed) {
+                let _ = g.tx.try_send(RawInputEvent::MouseUp {
+                    button_vk: 0x02,
+                    x,
+                    y,
+                });
+            }
         }
         WM_MBUTTONDOWN => {
-            let _ = g.tx.try_send(RawInputEvent::MouseDown {
-                button_vk: 0x04,
-                x,
-                y,
-            });
-            if mode == HOOK_MODE_CAPTURE_KEY {
+            let sent = g
+                .tx
+                .try_send(RawInputEvent::MouseDown {
+                    button_vk: 0x04,
+                    x,
+                    y,
+                })
+                .is_ok();
+            if mode == HOOK_MODE_CAPTURE_KEY && sent {
                 return LRESULT(1);
             }
         }
@@ -325,8 +358,11 @@ unsafe extern "system" fn mouse_hook_proc(n_code: i32, w_param: WPARAM, l_param:
         WM_XBUTTONDOWN => {
             let xbtn = (ms.mouseData >> 16) as u16;
             let button_vk = if xbtn == 1 { 0x05 } else { 0x06 };
-            let _ = g.tx.try_send(RawInputEvent::MouseDown { button_vk, x, y });
-            if mode == HOOK_MODE_CAPTURE_KEY {
+            let sent = g
+                .tx
+                .try_send(RawInputEvent::MouseDown { button_vk, x, y })
+                .is_ok();
+            if mode == HOOK_MODE_CAPTURE_KEY && sent {
                 return LRESULT(1);
             }
         }

@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   Menu,
 } from "lucide-react";
 
+import { useKeyboardVisualState } from "../lib/inputVisualStore";
 import {
   FULL_MAIN_ROWS,
   FULL_NAV_KEYS,
@@ -19,7 +20,7 @@ import type { AnimPreset } from "../types/cadence";
 
 interface Keyboard3DStageProps {
   selectedVk: number;
-  pressedVk: number | null;
+  pressedVk?: number | null;
   pressedVks?: readonly number[];
   animPreset: AnimPreset;
   animIntensity: number;
@@ -95,15 +96,21 @@ function KeycapButton({
   );
 }
 
-export function Keyboard3DStage({
+export const Keyboard3DStage = memo(function Keyboard3DStage({
   selectedVk,
-  pressedVk,
+  pressedVk = null,
   pressedVks,
   animPreset,
   animIntensity,
   animSpeed,
   onSelectKey,
 }: Keyboard3DStageProps) {
+  const live = useKeyboardVisualState();
+  const effectivePressedVks =
+    pressedVks && pressedVks.length > 0
+      ? [...live.heldVks, ...pressedVks]
+      : live.heldVks;
+  const effectivePressedVk = pressedVk ?? live.pulsedVk;
   const stageStyle = {
     "--anim-intensity": String(animIntensity),
     "--anim-speed": String(animSpeed),
@@ -126,8 +133,8 @@ export function Keyboard3DStage({
                 key={item.id}
                 k={item}
                 selectedVk={selectedVk}
-                pressedVk={pressedVk}
-                pressedVks={pressedVks}
+                pressedVk={effectivePressedVk}
+                pressedVks={effectivePressedVks}
                 onSelectKey={onSelectKey}
               />
             )
@@ -141,8 +148,8 @@ export function Keyboard3DStage({
               key={k.id}
               k={k}
               selectedVk={selectedVk}
-              pressedVk={pressedVk}
-              pressedVks={pressedVks}
+              pressedVk={effectivePressedVk}
+              pressedVks={effectivePressedVks}
               onSelectKey={onSelectKey}
             />
           ))}
@@ -160,8 +167,8 @@ export function Keyboard3DStage({
               key={k.id}
               k={k}
               selectedVk={selectedVk}
-              pressedVk={pressedVk}
-              pressedVks={pressedVks}
+              pressedVk={effectivePressedVk}
+              pressedVks={effectivePressedVks}
               onSelectKey={onSelectKey}
             />
           ))}
@@ -169,4 +176,4 @@ export function Keyboard3DStage({
       </div>
     </div>
   );
-}
+});

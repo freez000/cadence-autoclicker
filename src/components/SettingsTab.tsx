@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useMemo, useState } from "react";
+import { memo, type CSSProperties, useEffect, useMemo, useState } from "react";
 import {
   AppWindow,
   CircleAlert,
@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
+import { useKeyboardVisualState, useMouseVisualState } from "../lib/inputVisualStore";
 import type {
   AnimPreset,
   AppConfigStore,
@@ -38,6 +39,7 @@ interface SettingsTabProps {
   windows: WindowEntry[];
   version: string;
   onUpdateStore: (next: AppConfigStore) => void;
+  onUpdateStoreDebounced?: (next: AppConfigStore) => void;
   onRefreshWindows: () => void;
   onCreateProfile: () => void;
   onDuplicateProfile: (id: string) => void;
@@ -48,18 +50,96 @@ interface SettingsTabProps {
   onImportProfileFile: () => Promise<string | null>;
   onStartCaptureSlot: (slot: string) => void;
   onTestPulse: (kind: "mouse" | "key", code: string, vk: number | null) => void;
-  pressedButton: MouseButtonKind | null;
+  pressedButton?: MouseButtonKind | null;
   pressedButtons?: readonly MouseButtonKind[];
-  pressedVk: number | null;
+  pressedVk?: number | null;
   pressedVks?: readonly number[];
   strings: I18nStrings;
 }
+
+const MotionPreviewWell = memo(function MotionPreviewWell({
+  animPreset,
+  stageStyle,
+  pressedButton,
+  pressedButtons,
+  pressedVk,
+  pressedVks,
+  onTestPulse,
+}: {
+  animPreset: AnimPreset;
+  stageStyle: CSSProperties;
+  pressedButton?: MouseButtonKind | null;
+  pressedButtons?: readonly MouseButtonKind[];
+  pressedVk?: number | null;
+  pressedVks?: readonly number[];
+  onTestPulse: (kind: "mouse" | "key", code: string, vk: number | null) => void;
+}) {
+  const liveMouse = useMouseVisualState();
+  const liveKeys = useKeyboardVisualState();
+  const isKeyDown = (vk: number) =>
+    pressedVk === vk ||
+    Boolean(pressedVks?.includes(vk)) ||
+    liveKeys.pulsedVk === vk ||
+    liveKeys.heldVks.includes(vk);
+  const isLeftDown =
+    pressedButton === "left" ||
+    Boolean(pressedButtons?.includes("left")) ||
+    liveMouse.pulsedButton === "left" ||
+    liveMouse.heldButtons.includes("left");
+
+  return (
+    <div
+      className="preview-well stage-3d"
+      data-anim-preset={animPreset}
+      style={stageStyle}
+    >
+      <div className="mini-key-row">
+        {[
+          { vk: 0x41, label: "A" },
+          { vk: 0x53, label: "S" },
+          { vk: 0x44, label: "D" },
+        ].map((k) => (
+          <button
+            key={k.vk}
+            type="button"
+            className="key-well"
+            data-pressed={isKeyDown(k.vk)}
+            onClick={() => onTestPulse("key", k.label, k.vk)}
+          >
+            <span className="key-skirt" aria-hidden="true" />
+            <span className="key-face">
+              <span className="key-crown">
+                <span className="key-legend">{k.label}</span>
+              </span>
+            </span>
+          </button>
+        ))}
+      </div>
+
+      <button
+        type="button"
+        className="key-well"
+        style={{ width: 76, height: 38 }}
+        data-pressed={isLeftDown}
+        onClick={() => onTestPulse("mouse", "left", null)}
+      >
+        <span className="key-skirt" aria-hidden="true" />
+        <span className="key-face">
+          <span className="key-crown">
+            <span className="key-legend">LMB</span>
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+});
 
 export function SettingsTab({
   store,
   windows,
   version,
   onUpdateStore,
+  onUpdateStoreDebounced,
   onRefreshWindows,
   onCreateProfile,
   onDuplicateProfile,
@@ -79,7 +159,10 @@ export function SettingsTab({
   const [section, setSection] = useState<SettingsSection>("motion");
   const activeProfile =
     store.profiles.find((p) => p.id === store.active_profile_id) ?? store.profiles[0];
-  const activeProfileJson = useMemo(() => JSON.stringify(activeProfile, null, 2), [activeProfile]);
+  const activeProfileJson = useMemo(
+    () => (section === "profiles" ? JSON.stringify(activeProfile, null, 2) : ""),
+    [activeProfile, section]
+  );
   const [jsonBuffer, setJsonBuffer] = useState<string>(activeProfileJson);
   const [jsonDirty, setJsonDirty] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -89,16 +172,21 @@ export function SettingsTab({
     setJsonDirty(false);
     setJsonBuffer(activeProfileJson);
     setImportError(null);
-  }, [activeProfile.id]);
+  }, [activeProfile.id, section]);
 
   useEffect(() => {
-    if (!jsonDirty) {
+    if (!jsonDirty && section === "profiles") {
       setJsonBuffer(activeProfileJson);
     }
-  }, [activeProfileJson, jsonDirty]);
+  }, [activeProfileJson, jsonDirty, section]);
 
   function updateUi(patch: Partial<AppConfigStore["ui"]>) {
     onUpdateStore({ ...store, ui: { ...store.ui, ...patch } });
+  }
+
+  function updateUiDebounced(patch: Partial<AppConfigStore["ui"]>) {
+    const emit = onUpdateStoreDebounced ?? onUpdateStore;
+    emit({ ...store, ui: { ...store.ui, ...patch } });
   }
 
   function updateHud(patch: Partial<AppConfigStore["ui"]["hud"]>) {
@@ -536,47 +624,15 @@ export function SettingsTab({
                 />
               </div>
 
-              <div
-                className="preview-well stage-3d"
-                data-anim-preset={store.ui.anim_preset}
-                style={stageStyle}
-              >
-                <div className="mini-key-row">
-                  {[{ vk: 0x41, label: "A" }, { vk: 0x53, label: "S" }, { vk: 0x44, label: "D" }].map(
-                    (k) => (
-                      <button
-                        key={k.vk}
-                        type="button"
-                        className="key-well"
-                        data-pressed={pressedVk === k.vk || Boolean(pressedVks?.includes(k.vk))}
-                        onClick={() => onTestPulse("key", k.label, k.vk)}
-                      >
-                        <span className="key-skirt" aria-hidden="true" />
-                        <span className="key-face">
-                          <span className="key-crown">
-                            <span className="key-legend">{k.label}</span>
-                          </span>
-                        </span>
-                      </button>
-                    )
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  className="key-well"
-                  style={{ width: 76, height: 38 }}
-                  data-pressed={pressedButton === "left" || Boolean(pressedButtons?.includes("left"))}
-                  onClick={() => onTestPulse("mouse", "left", null)}
-                >
-                  <span className="key-skirt" aria-hidden="true" />
-                  <span className="key-face">
-                    <span className="key-crown">
-                      <span className="key-legend">LMB</span>
-                    </span>
-                  </span>
-                </button>
-              </div>
+              <MotionPreviewWell
+                animPreset={store.ui.anim_preset}
+                stageStyle={stageStyle}
+                pressedButton={pressedButton}
+                pressedButtons={pressedButtons}
+                pressedVk={pressedVk}
+                pressedVks={pressedVks}
+                onTestPulse={onTestPulse}
+              />
 
               <div className="section-block">
                 <span className="section-hint">{strings.animPreset}</span>
@@ -612,7 +668,7 @@ export function SettingsTab({
                   step={0.1}
                   disabled={store.ui.anim_preset === "off" || store.ui.anim_preset === "flat"}
                   value={store.ui.anim_intensity}
-                  onChange={(anim_intensity) => updateUi({ anim_intensity })}
+                  onChange={(anim_intensity) => updateUiDebounced({ anim_intensity })}
                 />
 
                 <div className="row">
@@ -626,7 +682,7 @@ export function SettingsTab({
                   step={0.1}
                   disabled={store.ui.anim_preset === "off"}
                   value={store.ui.anim_speed}
-                  onChange={(anim_speed) => updateUi({ anim_speed })}
+                  onChange={(anim_speed) => updateUiDebounced({ anim_speed })}
                 />
               </div>
             </>

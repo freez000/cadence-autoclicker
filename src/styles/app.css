@@ -172,6 +172,11 @@
   border-color: var(--accent-red-hover);
 }
 
+.icon-btn--close:active,
+.icon-btn--min:active {
+  transform: none;
+}
+
 .icon-btn--danger:hover {
   color: var(--accent-red);
   background: var(--accent-red-soft);
@@ -1910,10 +1915,13 @@
   justify-content: space-around;
 }
 
-/* Modal */
+/* Modal (starts below the 44px Titlebar so Minimize/Close are always reachable) */
 .modal-scrim {
   position: fixed;
-  inset: 0;
+  top: 44px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   background: var(--scrim-modal);
   display: flex;
   align-items: center;

@@ -309,7 +309,7 @@ export function Titlebar({
 
         <button
           type="button"
-          className="icon-btn"
+          className="icon-btn icon-btn--min"
           aria-label={strings.minimize}
           onClick={onMinimize}
         >

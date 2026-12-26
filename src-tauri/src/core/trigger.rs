@@ -318,7 +318,11 @@ impl TriggerStateMachine {
                     }
                     return TriggerAction::None;
                 }
-                if let CaptureRequest::Hotkey { .. } = self.capture {
+                if let CaptureRequest::Hotkey { ref slot } = self.capture {
+                    // Do not bind mouse buttons onto keyboard-only macro steps.
+                    if slot.starts_with("macro_step:") {
+                        return TriggerAction::None;
+                    }
                     // Allow binding side mouse buttons (M4/M5) and middle mouse button.
                     if matches!(*button_vk, 0x04..=0x06) {
                         self.capture = CaptureRequest::None;
@@ -862,6 +866,36 @@ mod tests {
         assert_eq!(
             sm.process_event(&kd(0x78), &bindings, &rec_on, false),
             TriggerAction::StopRecording
+        );
+    }
+
+    #[test]
+    fn macro_step_capture_ignores_mouse_buttons_without_exiting_capture() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings::default();
+        let idle = ModuleRunningFlags::default();
+
+        sm.set_capture(CaptureRequest::Hotkey {
+            slot: "macro_step:s1".to_string(),
+        });
+        assert_eq!(
+            sm.process_event(
+                &RawInputEvent::MouseDown {
+                    button_vk: 0x05,
+                    x: 10,
+                    y: 20,
+                },
+                &bindings,
+                &idle,
+                true
+            ),
+            TriggerAction::None
+        );
+        assert_eq!(
+            *sm.capture_mode(),
+            CaptureRequest::Hotkey {
+                slot: "macro_step:s1".to_string(),
+            }
         );
     }
 }

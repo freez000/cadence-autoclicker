@@ -2,7 +2,10 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use serde::{Deserialize, Serialize};
 
@@ -115,13 +118,15 @@ impl ProfileStorage {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("cadence.tmp");
-        let tmp_path = path.with_file_name(format!(".{}.{}.tmp", fname, std::process::id()));
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = path.with_file_name(format!(".{}.{}.{}.tmp", fname, std::process::id(), seq));
         fs::write(&tmp_path, bytes)
             .map_err(|e| format!("failed to write temp file: {}", e))?;
 
         // Attempt atomic replace first; fallback to backup-swap if platform forbids direct overwrite.
         if fs::rename(&tmp_path, path).is_err() {
-            let bak_path = path.with_file_name(format!(".{}.bak", fname));
+            let bak_path =
+                path.with_file_name(format!(".{}.{}.{}.bak", fname, std::process::id(), seq));
             if path.exists() {
                 let _ = fs::remove_file(&bak_path);
                 let _ = fs::rename(path, &bak_path);
@@ -533,5 +538,54 @@ mod tests {
         let huge = "a".repeat(MAX_IMPORT_FILE_BYTES + 1);
         assert!(ProfileStorage::deserialize_sequence_file(&huge, "h".to_string()).is_err());
         assert!(ProfileStorage::import_profile_json(&mut store, &huge, "h".to_string()).is_err());
+    }
+
+    #[test]
+    fn default_minimize_to_tray_is_false_and_sanitize_caps_collections() {
+        let mut store = AppConfigStore::default();
+        assert!(
+            !store.ui.minimize_to_tray,
+            "closing the main window must exit by default instead of hiding in tray"
+        );
+        for i in 0..150 {
+            store
+                .profiles
+                .push(Profile::new_default(format!("p-{}", i), format!("P{}", i)));
+        }
+        for i in 0..250 {
+            store.profiles[0]
+                .macro_config
+                .macros
+                .push(MacroScript::new_empty(format!("m-{}", i), format!("M{}", i)));
+        }
+        store.sanitize();
+        assert_eq!(store.profiles.len(), 100);
+        assert_eq!(store.profiles[0].macro_config.macros.len(), 200);
+    }
+
+    #[test]
+    fn write_atomic_bytes_handles_concurrent_writes_without_colliding() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let path = Arc::new(temp_config_path("concurrent"));
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let p = Arc::clone(&path);
+            handles.push(thread::spawn(move || {
+                for i in 0..10 {
+                    let payload = format!("{{\"t\":{},\"i\":{}}}", t, i);
+                    let _ = ProfileStorage::write_atomic_bytes(&p, payload.as_bytes());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("thread completes");
+        }
+        let final_content = fs::read_to_string(&*path).expect("final file exists");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&final_content).expect("final file is valid complete JSON");
+        assert!(parsed.get("t").is_some() && parsed.get("i").is_some());
+        let _ = fs::remove_file(&*path);
     }
 }

@@ -19,6 +19,14 @@ import { Titlebar } from "./components/Titlebar";
 import { ContextMenu, type ContextMenuItem } from "./components/ui/ContextMenu";
 import { t } from "./lib/i18n";
 import {
+  clearAllHeld,
+  clearAllVisuals,
+  setKeyHeld as storeSetKeyHeld,
+  setMouseHeld as storeSetMouseHeld,
+  triggerKeyPulse,
+  triggerMousePulse,
+} from "./lib/inputVisualStore";
+import {
   bridge,
   createDefaultProfile,
   createDefaultStore,
@@ -114,10 +122,6 @@ function MainWindow() {
   const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
   const [conflictLabel, setConflictLabel] = useState<string | null>(null);
-  const [pulsedButton, setPulsedButton] = useState<MouseButtonKind | null>(null);
-  const [pulsedVk, setPulsedVk] = useState<number | null>(null);
-  const [heldButtons, setHeldButtons] = useState<MouseButtonKind[]>([]);
-  const [heldVks, setHeldVks] = useState<number[]>([]);
   const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
     x: 0,
@@ -126,15 +130,17 @@ function MainWindow() {
 
   const storeRef = useRef(store);
   const captureRef = useRef(capture);
+  const activeTabRef = useRef<TabId>(activeTab);
   const pickTargetRef = useRef<{ kind: "mouse" } | { kind: "macro_step"; stepId: string }>({
     kind: "mouse",
   });
   const flashTimer = useRef<number | null>(null);
-  const mousePulseTimer = useRef<number | null>(null);
-  const keyPulseTimer = useRef<number | null>(null);
+  const saveDebounceTimer = useRef<number | null>(null);
+  const pendingSaveRef = useRef<AppConfigStore | null>(null);
 
   storeRef.current = store;
   captureRef.current = capture;
+  activeTabRef.current = activeTab;
 
   const strings = t(store.ui.language);
   const activeProfile =
@@ -148,6 +154,11 @@ function MainWindow() {
 
   const persistStore = useCallback(
     (next: AppConfigStore) => {
+      if (saveDebounceTimer.current !== null) {
+        window.clearTimeout(saveDebounceTimer.current);
+        saveDebounceTimer.current = null;
+      }
+      pendingSaveRef.current = null;
       setStore(next);
       storeRef.current = next;
       void bridge.saveStore(next).then((saved) => {
@@ -157,62 +168,79 @@ function MainWindow() {
     [triggerSaveFlash]
   );
 
+  const persistStoreDebounced = useCallback(
+    (next: AppConfigStore) => {
+      setStore(next);
+      storeRef.current = next;
+      pendingSaveRef.current = next;
+      if (saveDebounceTimer.current !== null) {
+        window.clearTimeout(saveDebounceTimer.current);
+      }
+      saveDebounceTimer.current = window.setTimeout(() => {
+        saveDebounceTimer.current = null;
+        const toSave = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        if (toSave) {
+          void bridge.saveStore(toSave).then((saved) => {
+            if (saved) triggerSaveFlash();
+          });
+        }
+      }, 150);
+    },
+    [triggerSaveFlash]
+  );
+
   const triggerVisualPulse = useCallback((kind: "mouse" | "key", code: string, vk: number | null) => {
     if (storeRef.current.ui.anim_preset === "off") return;
     if (kind === "mouse") {
       const btn: MouseButtonKind =
         code === "right" ? "right" : code === "middle" ? "middle" : "left";
-      setPulsedButton(btn);
-      if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
-      mousePulseTimer.current = window.setTimeout(() => setPulsedButton(null), 115);
+      triggerMousePulse(btn);
     } else if (vk !== null) {
-      setPulsedVk(vk);
-      if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
-      keyPulseTimer.current = window.setTimeout(() => setPulsedVk(null), 115);
+      triggerKeyPulse(vk);
     }
   }, []);
 
   const setMouseHeld = useCallback((btn: MouseButtonKind, isDown: boolean) => {
     if (isDown && storeRef.current.ui.anim_preset === "off") return;
-    setHeldButtons((prev) => {
-      const has = prev.includes(btn);
-      if (isDown) return has ? prev : [...prev, btn];
-      return has ? prev.filter((x) => x !== btn) : prev;
-    });
+    storeSetMouseHeld(btn, isDown);
   }, []);
 
   const setKeyHeld = useCallback((vk: number, isDown: boolean) => {
     if (isDown && storeRef.current.ui.anim_preset === "off") return;
-    setHeldVks((prev) => {
-      const has = prev.includes(vk);
-      if (isDown) return has ? prev : [...prev, vk];
-      return has ? prev.filter((x) => x !== vk) : prev;
-    });
+    storeSetKeyHeld(vk, isDown);
   }, []);
 
   useEffect(() => {
     if (store.ui.anim_preset === "off") {
-      if (mousePulseTimer.current) {
-        window.clearTimeout(mousePulseTimer.current);
-        mousePulseTimer.current = null;
-      }
-      if (keyPulseTimer.current) {
-        window.clearTimeout(keyPulseTimer.current);
-        keyPulseTimer.current = null;
-      }
-      setHeldButtons([]);
-      setHeldVks([]);
-      setPulsedButton(null);
-      setPulsedVk(null);
+      clearAllVisuals();
     }
   }, [store.ui.anim_preset]);
 
   useEffect(() => {
     if (!store.ui.live_gui_preview) {
-      setHeldButtons([]);
-      setHeldVks([]);
+      clearAllHeld();
     }
   }, [store.ui.live_gui_preview]);
+
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (saveDebounceTimer.current !== null) {
+        window.clearTimeout(saveDebounceTimer.current);
+        saveDebounceTimer.current = null;
+      }
+      const toSave = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (toSave) {
+        void bridge.saveStore(toSave);
+      }
+    };
+    window.addEventListener("beforeunload", flushPendingSave);
+    return () => {
+      window.removeEventListener("beforeunload", flushPendingSave);
+      flushPendingSave();
+    };
+  }, []);
 
   const applyCapturedBinding = useCallback(
     (binding: HotkeyBinding) => {
@@ -222,8 +250,13 @@ function MainWindow() {
       const curStore = storeRef.current;
       if (curCap.mode === "hotkey") {
         if (curCap.slot.startsWith("macro_step:")) {
-          // Reject mouse buttons on keyboard step bindings.
-          if (binding.is_mouse) return;
+          // Always close capture modal even if a mouse button arrived, preventing a stuck scrim.
+          if (binding.is_mouse) {
+            captureRef.current = { mode: "none" };
+            setCapture({ mode: "none" });
+            void bridge.cancelCapture();
+            return;
+          }
           const stepId = curCap.slot.slice("macro_step:".length);
           const bareLabel = binding.label.includes("+")
             ? binding.label.split("+").pop()!.trim()
@@ -301,6 +334,7 @@ function MainWindow() {
       if (captureRef.current.mode !== "none") return;
       if (!storeRef.current.ui.live_gui_preview) return;
       if (storeRef.current.ui.anim_preset === "off") return;
+      if (activeTabRef.current !== "keyboard" && activeTabRef.current !== "settings") return;
       const mapped = domEventToVk(e);
       if (mapped) {
         setKeyHeld(mapped.vk, true);
@@ -318,6 +352,8 @@ function MainWindow() {
       if (captureRef.current.mode !== "none") return;
       if (!storeRef.current.ui.live_gui_preview) return;
       if (storeRef.current.ui.anim_preset === "off") return;
+      if (activeTabRef.current !== "mouse" && activeTabRef.current !== "settings") return;
+      if (e.target instanceof Element && e.target.closest(".titlebar")) return;
       const btn = mouseButtonFromDom(e.button);
       if (btn) {
         setMouseHeld(btn, true);
@@ -329,11 +365,6 @@ function MainWindow() {
       if (btn) {
         setMouseHeld(btn, false);
       }
-    }
-
-    function clearAllHeld() {
-      setHeldButtons([]);
-      setHeldVks([]);
     }
 
     function onVisibilityChange() {
@@ -500,8 +531,6 @@ function MainWindow() {
       cancelled = true;
       unsubs.forEach((fn) => fn());
       if (flashTimer.current) window.clearTimeout(flashTimer.current);
-      if (mousePulseTimer.current) window.clearTimeout(mousePulseTimer.current);
-      if (keyPulseTimer.current) window.clearTimeout(keyPulseTimer.current);
     };
   }, [applyCapturedBinding, persistStore, setKeyHeld, setMouseHeld, triggerVisualPulse]);
 
@@ -563,12 +592,24 @@ function MainWindow() {
 
   const updateActiveProfile = useCallback(
     (updater: (p: typeof activeProfile) => typeof activeProfile) => {
-      const profiles = store.profiles.map((p) =>
-        p.id === activeProfile.id ? updater(p) : p
+      const cur = storeRef.current;
+      const profiles = cur.profiles.map((p) =>
+        p.id === cur.active_profile_id ? updater(p) : p
       );
-      persistStore({ ...store, profiles });
+      persistStore({ ...cur, profiles });
     },
-    [activeProfile, persistStore, store]
+    [persistStore]
+  );
+
+  const updateActiveProfileDebounced = useCallback(
+    (updater: (p: typeof activeProfile) => typeof activeProfile) => {
+      const cur = storeRef.current;
+      const profiles = cur.profiles.map((p) =>
+        p.id === cur.active_profile_id ? updater(p) : p
+      );
+      persistStoreDebounced({ ...cur, profiles });
+    },
+    [persistStoreDebounced]
   );
 
   const createProfile = useCallback(() => {
@@ -684,15 +725,6 @@ function MainWindow() {
     },
   ];
 
-  const activeMouseButtons: MouseButtonKind[] =
-    pulsedButton && !heldButtons.includes(pulsedButton)
-      ? [...heldButtons, pulsedButton]
-      : heldButtons;
-  const activePressedButton: MouseButtonKind | null = activeMouseButtons[0] ?? null;
-  const activePressedVks: number[] =
-    pulsedVk !== null && !heldVks.includes(pulsedVk) ? [...heldVks, pulsedVk] : heldVks;
-  const activePressedVk: number | null = activePressedVks[0] ?? null;
-
   return (
     <div
       className="app-shell"
@@ -725,7 +757,12 @@ function MainWindow() {
           void bridge.applyHudSettings(hud);
         }}
         onMinimize={() => void bridge.minimizeMain()}
-        onClose={() => void bridge.closeMain()}
+        onClose={() => {
+          if (captureRef.current.mode !== "none") {
+            cancelCapture();
+          }
+          void bridge.closeMain();
+        }}
         strings={strings}
       />
 
@@ -744,9 +781,8 @@ function MainWindow() {
             animPreset={store.ui.anim_preset}
             animIntensity={store.ui.anim_intensity}
             animSpeed={store.ui.anim_speed}
-            pressedButton={activePressedButton}
-            pressedButtons={activeMouseButtons}
             onChange={(mouse) => updateActiveProfile((p) => ({ ...p, mouse }))}
+            onChangeDebounced={(mouse) => updateActiveProfileDebounced((p) => ({ ...p, mouse }))}
             onToggle3dMouse={() =>
               persistStore({
                 ...store,
@@ -776,9 +812,10 @@ function MainWindow() {
             animPreset={store.ui.anim_preset}
             animIntensity={store.ui.anim_intensity}
             animSpeed={store.ui.anim_speed}
-            pressedVk={activePressedVk}
-            pressedVks={activePressedVks}
             onChange={(keyboard) => updateActiveProfile((p) => ({ ...p, keyboard }))}
+            onChangeDebounced={(keyboard) =>
+              updateActiveProfileDebounced((p) => ({ ...p, keyboard }))
+            }
             onToggle3dKeyboard={() =>
               persistStore({
                 ...store,
@@ -845,6 +882,7 @@ function MainWindow() {
             windows={windows}
             version={version}
             onUpdateStore={persistStore}
+            onUpdateStoreDebounced={persistStoreDebounced}
             onRefreshWindows={refreshWindows}
             onCreateProfile={createProfile}
             onDuplicateProfile={duplicateProfile}
@@ -871,10 +909,6 @@ function MainWindow() {
               triggerVisualPulse(kind, code, vk);
               void bridge.testPulse(kind, code, vk);
             }}
-            pressedButton={activePressedButton}
-            pressedButtons={activeMouseButtons}
-            pressedVk={activePressedVk}
-            pressedVks={activePressedVks}
             strings={strings}
           />
         )}

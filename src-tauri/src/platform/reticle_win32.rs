@@ -87,6 +87,7 @@ impl ReticleOverlay {
 
                 hwnd_thread.store(hwnd.0 as usize as isize, Ordering::Release);
                 paint_reticle_bitmap(hwnd, 0, 0);
+                let mut visible = false;
 
                 while !quit_thread.load(Ordering::Acquire) {
                     // Always drain ALL queued commands first, coalescing ShowAt moves.
@@ -114,8 +115,10 @@ impl ReticleOverlay {
                             RETICLE_SIZE,
                             SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         );
+                        visible = true;
                     } else if should_hide {
                         let _ = ShowWindow(hwnd, SW_HIDE);
+                        visible = false;
                     }
 
                     // Always pump Win32 window + thread messages on every iteration.
@@ -128,7 +131,8 @@ impl ReticleOverlay {
                     if quit_thread.load(Ordering::Acquire) {
                         break;
                     }
-                    if let Ok(cmd) = rx.recv_timeout(std::time::Duration::from_millis(16)) {
+                    let wait_ms = if visible { 16 } else { 200 };
+                    if let Ok(cmd) = rx.recv_timeout(std::time::Duration::from_millis(wait_ms)) {
                         match cmd {
                             ReticleCmd::ShowAt { x, y } => {
                                 let _ = SetWindowPos(
@@ -140,9 +144,11 @@ impl ReticleOverlay {
                                     RETICLE_SIZE,
                                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                                 );
+                                visible = true;
                             }
                             ReticleCmd::Hide => {
                                 let _ = ShowWindow(hwnd, SW_HIDE);
+                                visible = false;
                             }
                         }
                     }

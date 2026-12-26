@@ -26,6 +26,49 @@ impl Drop for DialogOpenGuard {
     }
 }
 
+/// Temporarily clears always-on-top while a native Windows Explorer modal dialog is open
+/// so the dialog cannot get trapped behind the main window.
+struct TempUnpinGuard {
+    rt: Arc<CadenceRuntime>,
+    restore: bool,
+}
+
+impl TempUnpinGuard {
+    fn acquire(rt: &Arc<CadenceRuntime>) -> Self {
+        let was_pinned = rt
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ui
+            .always_on_top;
+        if was_pinned {
+            let app = rt.app.clone();
+            let _ = rt.app.run_on_main_thread(move || {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(false);
+                }
+            });
+        }
+        Self {
+            rt: Arc::clone(rt),
+            restore: was_pinned,
+        }
+    }
+}
+
+impl Drop for TempUnpinGuard {
+    fn drop(&mut self) {
+        if self.restore {
+            let app = self.rt.app.clone();
+            let _ = self.rt.app.run_on_main_thread(move || {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(true);
+                }
+            });
+        }
+    }
+}
+
 fn main_owner_hwnd(rt: &CadenceRuntime) -> Option<isize> {
     #[cfg(windows)]
     {
@@ -58,12 +101,50 @@ pub async fn save_store(
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
         store.sanitize();
-        ProfileStorage::save_atomic(&rt_arc.config_path, &store)?;
-        {
+        let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let (aot_changed, hud_changed, reticle_changed, new_aot, new_hud) = {
             let mut cur = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            let prev_aot = cur.ui.always_on_top;
+            let prev_hud = cur.ui.hud.clone();
+            let prev_mouse = cur.active_profile();
+            let prev_reticle = (
+                prev_mouse.mouse.position_mode.clone(),
+                prev_mouse.mouse.show_fixed_reticle,
+            );
+            let next_mouse = store.active_profile();
+            let next_reticle = (
+                next_mouse.mouse.position_mode.clone(),
+                next_mouse.mouse.show_fixed_reticle,
+            );
+            let next_aot = store.ui.always_on_top;
+            let next_hud = store.ui.hud.clone();
             *cur = store.clone();
+            rt_arc
+                .minimize_to_tray
+                .store(store.ui.minimize_to_tray, Ordering::Release);
+            (
+                prev_aot != next_aot,
+                prev_hud != next_hud,
+                prev_reticle != next_reticle,
+                next_aot,
+                next_hud,
+            )
+        };
+        ProfileStorage::save_atomic(&rt_arc.config_path, &store)?;
+        if aot_changed {
+            let app = rt_arc.app.clone();
+            let _ = rt_arc.app.run_on_main_thread(move || {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.set_always_on_top(new_aot);
+                }
+            });
         }
-        rt_arc.apply_window_settings();
+        if hud_changed {
+            rt_arc.apply_hud(&new_hud);
+        }
+        if reticle_changed {
+            rt_arc.sync_reticle();
+        }
         let _ = rt_arc.app.emit("cadence:store-updated", &store);
         rt_arc.emit_telemetry(true);
         Ok(store)
@@ -182,6 +263,7 @@ pub async fn apply_hud_settings(
 ) -> Result<(), String> {
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
         let updated = {
             let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
             s.ui.hud = hud;
@@ -205,6 +287,7 @@ pub async fn save_hud_position(
 ) -> Result<(), String> {
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
         let updated = {
             let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
             s.ui.hud.corner = HudCorner::Custom;
@@ -228,6 +311,7 @@ pub async fn set_always_on_top(
 ) -> Result<(), String> {
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
         let updated = {
             let mut s = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
             s.ui.always_on_top = enabled;
@@ -263,12 +347,28 @@ pub async fn import_profile(
 ) -> Result<AppConfigStore, String> {
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        // Parse and sanitize outside store mutex so large JSON never stalls UI or workers.
+        let mut parsed_store = AppConfigStore::default();
+        ProfileStorage::import_profile_json(&mut parsed_store, &json, "tmp-import".to_string())?;
+        let mut profile = parsed_store
+            .profiles
+            .into_iter()
+            .find(|p| p.id == "tmp-import")
+            .ok_or_else(|| "failed to parse profile".to_string())?;
+
+        let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
         let updated = {
             let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+            if store.profiles.len() >= 100 {
+                return Err("maximum profile limit reached".to_string());
+            }
             let new_id = unique_epoch_id("profile", |id| {
                 store.profiles.iter().any(|p| p.id == id)
             });
-            ProfileStorage::import_profile_json(&mut store, &json, new_id)?;
+            profile.id = new_id.clone();
+            store.profiles.push(profile);
+            store.active_profile_id = new_id;
+            store.sanitize();
             store.clone()
         };
         ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;
@@ -288,6 +388,7 @@ pub async fn export_sequence_file(
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        let _unpin = TempUnpinGuard::acquire(&rt_arc);
         let (default_name, payload) = {
             let store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
             let script = store
@@ -342,6 +443,7 @@ pub async fn import_sequence_file(
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        let _unpin = TempUnpinGuard::acquire(&rt_arc);
         #[cfg(windows)]
         {
             use crate::platform::file_dialog_win32::{pick_open_file, GUID_SEQ_DIALOG};
@@ -359,17 +461,19 @@ pub async fn import_sequence_file(
                 return Ok(None);
             };
             let raw = ProfileStorage::read_bounded_utf8(&path)?;
+            let mut script = ProfileStorage::deserialize_sequence_file(&raw, "tmp-seq".to_string())?;
+            let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
             let updated = {
                 let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
                 let new_id = {
                     let mc = &store.active_profile().macro_config;
+                    if mc.macros.len() >= 200 {
+                        return Err("maximum sequence limit reached".to_string());
+                    }
                     unique_epoch_id("macro", |id| mc.macros.iter().any(|m| m.id == id))
                 };
-                let script = ProfileStorage::deserialize_sequence_file(&raw, new_id.clone())?;
+                script.id = new_id.clone();
                 let mc = &mut store.active_profile_mut().macro_config;
-                if mc.macros.len() >= 200 {
-                    return Err("maximum sequence limit reached".to_string());
-                }
                 mc.macros.push(script);
                 mc.active_macro_id = new_id;
                 store.sanitize();
@@ -397,6 +501,7 @@ pub async fn export_profile_file(
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        let _unpin = TempUnpinGuard::acquire(&rt_arc);
         let (default_name, payload) = {
             let store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
             let name = store
@@ -450,6 +555,7 @@ pub async fn import_profile_file(
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = DialogOpenGuard::acquire(&rt_arc)?;
+        let _unpin = TempUnpinGuard::acquire(&rt_arc);
         #[cfg(windows)]
         {
             use crate::platform::file_dialog_win32::{pick_open_file, GUID_PROF_DIALOG};
@@ -467,12 +573,27 @@ pub async fn import_profile_file(
                 return Ok(None);
             };
             let raw = ProfileStorage::read_bounded_utf8(&path)?;
+            let mut parsed_store = AppConfigStore::default();
+            ProfileStorage::import_profile_json(&mut parsed_store, &raw, "tmp-import".to_string())?;
+            let mut profile = parsed_store
+                .profiles
+                .into_iter()
+                .find(|p| p.id == "tmp-import")
+                .ok_or_else(|| "failed to parse profile".to_string())?;
+
+            let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
             let updated = {
                 let mut store = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
+                if store.profiles.len() >= 100 {
+                    return Err("maximum profile limit reached".to_string());
+                }
                 let new_id = unique_epoch_id("profile", |id| {
                     store.profiles.iter().any(|p| p.id == id)
                 });
-                ProfileStorage::import_profile_json(&mut store, &raw, new_id)?;
+                profile.id = new_id.clone();
+                store.profiles.push(profile);
+                store.active_profile_id = new_id;
+                store.sanitize();
                 store.clone()
             };
             ProfileStorage::save_atomic(&rt_arc.config_path, &updated)?;

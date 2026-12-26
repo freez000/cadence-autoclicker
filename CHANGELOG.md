@@ -4,6 +4,19 @@ All notable changes to Cadence are documented in this file.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.6] - 2026-12-26
+
+### Changed
+- Replaced the Windows Floating HUD WebView2 window with a pure-Win32 layered window (`NativeHudOverlay`) using blocking `GetMessageW`, DPI scaling, rounded corners, double-buffered GDI rendering, click-through toggling, and drag persistence, eliminating the second `msedgewebview2.exe` renderer process whenever the HUD is enabled.
+- Added safe WebView2 `additionalBrowserArgs` on the sole Windows `main` window (preserving Tauri defaults, disabling unused Edge background services, and enabling `--js-flags=--optimize-for-size`) and lifecycle-driven memory target transitions (`NORMAL` when focused, `LOW` when unfocused, `TrySuspend` / `Resume` on taskbar minimize and system tray hide/restore).
+- Removed the infinite 60 fps `beacon-pulse` CSS animation and switched stationary `ReticleOverlay` waits to blocking 200 ms timeouts with immediate shutdown wakeups and `UnregisterClassW` cleanup.
+
+### Fixed
+- Eliminated `MacroTab` expand/collapse and edit RAM churn: extracted memoized `MacroRow` components with stable callbacks and `contain: layout style`, replaced per-row live `<input>` delay cells with click-to-edit pills, paginated expanded `Group` children and `MousePath` points, replaced per-move React drag state with `requestAnimationFrame` direct transforms, removed double JSON cloning, and debounced numeric edits.
+- Eliminated the `save_store` echo loop (`save_atomic_sanitized`, no self-echo `cadence:store-updated` to `main`, `Result<(), String>` return) and isolated `Titlebar` save-flash state via `useSaveFlash()`.
+- Fixed defeated `React.memo` on `Keyboard3DStage`, `Mouse3DStage`, and `Titlebar`, pushed key/button press subscriptions into individual memoized buttons, removed redundant `.key-crown` spans and dead `cadence:live-input` / redundant `testPulse` IPC round-trips.
+- Added a lightweight `Win32WindowInspector::new_light` fast-path so workers skip `OpenProcess` / `QueryFullProcessImageNameW` / `WM_GETTEXT` on every tick when target window locking is disabled.
+
 ## [0.4.5] - 2026-12-25
 
 ### Changed

@@ -97,12 +97,16 @@ impl ProfileStorage {
     pub fn save_atomic(path: &Path, store: &AppConfigStore) -> Result<(), String> {
         let mut clean = store.clone();
         clean.sanitize();
+        Self::save_atomic_sanitized(path, &clean)
+    }
 
+    /// Writes an already-sanitized config store atomically without cloning or re-sanitizing.
+    pub fn save_atomic_sanitized(path: &Path, clean: &AppConfigStore) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create config dir: {}", e))?;
         }
-        let json = serde_json::to_string_pretty(&clean)
+        let json = serde_json::to_string_pretty(clean)
             .map_err(|e| format!("failed to serialize config: {}", e))?;
         Self::write_atomic_bytes(path, json.as_bytes())
     }

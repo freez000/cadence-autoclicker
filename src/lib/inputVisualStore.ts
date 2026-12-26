@@ -157,3 +157,73 @@ export function useMouseVisualState(): MouseVisualState {
 export function useKeyboardVisualState(): KeyboardVisualState {
   return useSyncExternalStore(subscribeKeys, getKeySnapshot, getKeySnapshot);
 }
+
+/** Narrow boolean selector so pressing/releasing a key re-renders only that keycap. */
+export function useKeyIsPressed(vk: number): boolean {
+  return useSyncExternalStore(
+    subscribeKeys,
+    () => keyState.pulsedVk === vk || keyState.heldVks.includes(vk),
+    () => false
+  );
+}
+
+/** Narrow boolean selector so pressing/releasing a mouse button re-renders only that button. */
+export function useMouseButtonIsPressed(btn: MouseButtonKind): boolean {
+  return useSyncExternalStore(
+    subscribeMouse,
+    () => mouseState.pulsedButton === btn || mouseState.heldButtons.includes(btn),
+    () => false
+  );
+}
+
+// Isolated save-flash signal so Titlebar's Check icon flashes without re-rendering MainWindow.
+const saveFlashListeners = new Set<() => void>();
+let saveFlashActive = false;
+let saveFlashTimer: number | null = null;
+
+function notifySaveFlash() {
+  saveFlashListeners.forEach((fn) => fn());
+}
+
+function subscribeSaveFlash(cb: () => void): () => void {
+  saveFlashListeners.add(cb);
+  return () => {
+    saveFlashListeners.delete(cb);
+  };
+}
+
+export function triggerSaveFlash(durationMs = 1200): void {
+  if (!saveFlashActive) {
+    saveFlashActive = true;
+    notifySaveFlash();
+  }
+  if (saveFlashTimer !== null) {
+    window.clearTimeout(saveFlashTimer);
+  }
+  saveFlashTimer = window.setTimeout(() => {
+    saveFlashTimer = null;
+    if (saveFlashActive) {
+      saveFlashActive = false;
+      notifySaveFlash();
+    }
+  }, durationMs);
+}
+
+export function resetSaveFlash(): void {
+  if (saveFlashTimer !== null) {
+    window.clearTimeout(saveFlashTimer);
+    saveFlashTimer = null;
+  }
+  if (saveFlashActive) {
+    saveFlashActive = false;
+    notifySaveFlash();
+  }
+}
+
+export function useSaveFlash(): boolean {
+  return useSyncExternalStore(
+    subscribeSaveFlash,
+    () => saveFlashActive,
+    () => false
+  );
+}

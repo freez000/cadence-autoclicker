@@ -1,3 +1,4 @@
+import { useCallback, useRef } from "react";
 import { Crosshair, Eye, EyeOff, Play, Square } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
@@ -58,6 +59,18 @@ export function AutoClickerTab({
   onStartPickPoint,
   strings,
 }: AutoClickerTabProps) {
+  const configRef = useRef(config);
+  const onChangeRef = useRef(onChange);
+  const onTestButtonRef = useRef(onTestButton);
+  configRef.current = config;
+  onChangeRef.current = onChange;
+  onTestButtonRef.current = onTestButton;
+
+  const handleSelectAndTest = useCallback((btn: MouseButtonKind) => {
+    onChangeRef.current({ ...configRef.current, button: btn });
+    onTestButtonRef.current(btn);
+  }, []);
+
   const effectiveInterval =
     config.rate_mode === "cps"
       ? Math.max(1, Math.round(1000 / Math.max(0.1, config.cps)))
@@ -501,10 +514,7 @@ export function AutoClickerTab({
             animPreset={animPreset}
             animIntensity={animIntensity}
             animSpeed={animSpeed}
-            onSelectAndTest={(btn) => {
-              onChange({ ...config, button: btn });
-              onTestButton(btn);
-            }}
+            onSelectAndTest={handleSelectAndTest}
           />
         </div>
 

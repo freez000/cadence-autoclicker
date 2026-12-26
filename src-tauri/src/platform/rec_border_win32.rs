@@ -100,6 +100,7 @@ impl RecordingOverlay {
                                 let _ = DestroyWindow(created);
                             }
                         }
+                        let _ = UnregisterClassW(strip_class, Some(hinst));
                         let _ = DeleteObject(HGDIOBJ(strip_brush.0));
                         return;
                     };

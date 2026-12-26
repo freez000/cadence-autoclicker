@@ -18,11 +18,24 @@ use crate::models::WindowEntry;
 
 pub struct Win32WindowInspector {
     own_pid: u32,
+    skip_metadata: bool,
 }
 
 impl Win32WindowInspector {
     pub fn new(own_pid: u32) -> Self {
-        Self { own_pid }
+        Self {
+            own_pid,
+            skip_metadata: false,
+        }
+    }
+
+    /// Skips `OpenProcess` / `QueryFullProcessImageNameW` / `WM_GETTEXT` calls when target
+    /// window matching is disabled (only `root_hwnd`, `root_pid`, and `is_minimized` are needed).
+    pub fn new_light(own_pid: u32) -> Self {
+        Self {
+            own_pid,
+            skip_metadata: true,
+        }
     }
 
     /// Lock-free, SendMessage-free check for whether our own app owns the foreground window.
@@ -167,6 +180,16 @@ impl Win32WindowInspector {
                 root_pid: pid,
                 title: "Cadence".to_string(),
                 process_name: "cadence.exe".to_string(),
+                is_minimized: unsafe { IsIconic(target).as_bool() },
+            });
+        }
+
+        if self.skip_metadata {
+            return Some(WindowInfo {
+                root_hwnd: target.0 as usize as isize,
+                root_pid: pid,
+                title: String::new(),
+                process_name: String::new(),
                 is_minimized: unsafe { IsIconic(target).as_bool() },
             });
         }

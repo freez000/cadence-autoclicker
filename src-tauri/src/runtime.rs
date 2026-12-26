@@ -5,7 +5,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::bounded;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager};
+#[cfg(not(windows))]
+use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 use crate::core::engine::{
     execute_keyboard_tick, execute_macro_step_with_stop, execute_mouse_tick, MacroExecContext,
@@ -31,9 +33,7 @@ use crate::models::{
 #[cfg(windows)]
 use crate::platform::{
     hooks::{GlobalHookThread, HOOK_MODE_CAPTURE_KEY, HOOK_MODE_NORMAL, HOOK_MODE_PICK_POINT},
-    hud_win32::{
-        apply_hud_exstyles, compute_hud_position, extract_hwnd, show_hud_no_activate,
-    },
+    hud_win32::{HudViewState, NativeHudOverlay},
     input::Win32InputInjector,
     rec_border_win32::RecordingOverlay,
     reticle_win32::ReticleOverlay,
@@ -173,6 +173,7 @@ pub struct CadenceRuntime {
     pub counters: Arc<RuntimeCounters>,
     pub dialog_open: AtomicBool,
     pub main_visible: AtomicBool,
+    pub main_suspended: AtomicBool,
     pub minimize_to_tray: AtomicBool,
     shutting_down: AtomicBool,
     worker_lifecycle_lock: Mutex<()>,
@@ -194,6 +195,8 @@ pub struct CadenceRuntime {
     reticle: Mutex<Option<ReticleOverlay>>,
     #[cfg(windows)]
     rec_border: Mutex<Option<RecordingOverlay>>,
+    #[cfg(windows)]
+    native_hud: Mutex<Option<NativeHudOverlay>>,
     dispatcher_stop: Arc<AtomicBool>,
     dispatcher_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -217,6 +220,7 @@ impl CadenceRuntime {
             counters: Arc::new(RuntimeCounters::default()),
             dialog_open: AtomicBool::new(false),
             main_visible: AtomicBool::new(true),
+            main_suspended: AtomicBool::new(false),
             minimize_to_tray: AtomicBool::new(minimize_to_tray),
             shutting_down: AtomicBool::new(false),
             worker_lifecycle_lock: Mutex::new(()),
@@ -238,6 +242,8 @@ impl CadenceRuntime {
             reticle: Mutex::new(None),
             #[cfg(windows)]
             rec_border: Mutex::new(None),
+            #[cfg(windows)]
+            native_hud: Mutex::new(None),
             dispatcher_stop: Arc::new(AtomicBool::new(false)),
             dispatcher_handle: Mutex::new(None),
         });
@@ -264,7 +270,14 @@ impl CadenceRuntime {
         if self.shutting_down.load(Ordering::Acquire) {
             return false;
         }
-        self.main_visible.load(Ordering::Acquire) || self.app.get_webview_window("hud").is_some()
+        #[cfg(windows)]
+        {
+            self.main_visible.load(Ordering::Acquire)
+        }
+        #[cfg(not(windows))]
+        {
+            self.main_visible.load(Ordering::Acquire) || self.app.get_webview_window("hud").is_some()
+        }
     }
 
     #[cfg(windows)]
@@ -468,6 +481,8 @@ impl CadenceRuntime {
         }
         self.counters.last_emit_ms.store(now, Ordering::Relaxed);
         let snap = self.snapshot();
+        #[cfg(windows)]
+        self.sync_native_hud(Some(&snap));
         if self.should_emit_to_webview() {
             let _ = self.app.emit("cadence:telemetry", &snap);
         }
@@ -1439,7 +1454,9 @@ impl CadenceRuntime {
                 #[cfg(windows)]
                 let injector = Win32InputInjector;
                 #[cfg(windows)]
-                let inspector = Win32WindowInspector::new(std::process::id());
+                let full_inspector = Win32WindowInspector::new(std::process::id());
+                #[cfg(windows)]
+                let light_inspector = Win32WindowInspector::new_light(std::process::id());
 
                 let mut rng = XorShift64Rng::new(rt.now_ms().wrapping_add(0x1337_CAFE));
                 let start_ms = rt.now_ms();
@@ -1462,6 +1479,13 @@ impl CadenceRuntime {
                     if limits.is_reached(rt.now_ms()) {
                         break;
                     }
+
+                    #[cfg(windows)]
+                    let inspector = if target.enabled {
+                        &full_inspector
+                    } else {
+                        &light_inspector
+                    };
 
                     #[cfg(windows)]
                     let outcome = {
@@ -1537,7 +1561,7 @@ impl CadenceRuntime {
                                         &target,
                                         &own,
                                         &injector,
-                                        &inspector,
+                                        inspector,
                                         |_| {},
                                     );
                                     if out == TickOutcome::Executed {
@@ -1640,7 +1664,7 @@ impl CadenceRuntime {
                                 &target,
                                 &own,
                                 &injector,
-                                &inspector,
+                                inspector,
                                 |ms| {
                                     let _ = sleep_hybrid_interruptible(
                                         Duration::from_millis(ms),
@@ -1740,7 +1764,9 @@ impl CadenceRuntime {
                 #[cfg(windows)]
                 let injector = Win32InputInjector;
                 #[cfg(windows)]
-                let inspector = Win32WindowInspector::new(std::process::id());
+                let full_inspector = Win32WindowInspector::new(std::process::id());
+                #[cfg(windows)]
+                let light_inspector = Win32WindowInspector::new_light(std::process::id());
 
                 let mut rng = XorShift64Rng::new(rt.now_ms().wrapping_add(0xBEEF_1234));
                 let start_ms = rt.now_ms();
@@ -1764,6 +1790,13 @@ impl CadenceRuntime {
                     }
 
                     #[cfg(windows)]
+                    let inspector = if target.enabled {
+                        &full_inspector
+                    } else {
+                        &light_inspector
+                    };
+
+                    #[cfg(windows)]
                     let outcome = {
                         if cfg.press_mode == KeyPressMode::Hold {
                             if held_vk != Some(cfg.target_vk) {
@@ -1779,7 +1812,7 @@ impl CadenceRuntime {
                                     &target,
                                     &own,
                                     &injector,
-                                    &inspector,
+                                    inspector,
                                     |_| {},
                                 );
                                 if out == TickOutcome::Executed {
@@ -1831,7 +1864,7 @@ impl CadenceRuntime {
                                 &target,
                                 &own,
                                 &injector,
-                                &inspector,
+                                inspector,
                                 |ms| {
                                     let _ = sleep_hybrid_interruptible(
                                         Duration::from_millis(ms),
@@ -2109,71 +2142,193 @@ impl CadenceRuntime {
         self.sync_reticle();
     }
 
-    /// Lazy-creates the HUD WebView2 window ONLY when `hud.visible == true`,
-    /// and destroys it immediately when hidden to reclaim ~35-55 MB RAM.
-    pub fn apply_hud(self: &Arc<Self>, hud: &HudConfig) {
-        let hud_cfg = hud.clone();
-        let rt = Arc::clone(self);
-        let app = self.app.clone();
+    #[cfg(windows)]
+    fn build_hud_view_state(&self, hud: &HudConfig, snap: &TelemetrySnapshot) -> HudViewState {
+        let (target_locked, hotkey_label) = {
+            let s = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            let p = s.active_profile();
+            (
+                p.target_window.enabled,
+                p.mouse
+                    .hotkey
+                    .as_ref()
+                    .map(|h| h.label.clone())
+                    .unwrap_or_else(|| "--".to_string()),
+            )
+        };
+        let rate_text = if snap.mouse_running {
+            format!("{:.1} CPS", snap.effective_mouse_cps)
+        } else if snap.keyboard_running {
+            format!("{:.1} KPS", snap.effective_keyboard_kps)
+        } else {
+            "0.0 CPS".to_string()
+        };
+        let target_label = if target_locked && !snap.target_window_label.is_empty() {
+            snap.target_window_label.clone()
+        } else {
+            "All windows".to_string()
+        };
+        HudViewState {
+            visible: hud.visible,
+            click_through: hud.click_through,
+            corner: hud.corner,
+            custom_x: hud.custom_x,
+            custom_y: hud.custom_y,
+            show_rate: hud.show_rate,
+            show_count: hud.show_count,
+            show_target: hud.show_target,
+            profile_name: snap.active_profile_name.clone(),
+            mouse_running: snap.mouse_running,
+            keyboard_running: snap.keyboard_running,
+            macro_running: snap.macro_running,
+            guard: snap.guard,
+            rate_text,
+            ops_count: snap.mouse_clicks + snap.keyboard_presses,
+            target_label,
+            target_locked,
+            hotkey_label,
+        }
+    }
 
-        let _ = self.app.run_on_main_thread(move || {
-            if !hud_cfg.visible {
-                rt.remove_own_hwnd("hud");
-                if let Some(existing) = app.get_webview_window("hud") {
-                    let _ = existing.destroy();
+    #[cfg(windows)]
+    pub fn sync_native_hud(&self, snap: Option<&TelemetrySnapshot>) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let has_hud = self
+            .native_hud
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
+        if !has_hud {
+            return;
+        }
+        let hud_cfg = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ui
+            .hud
+            .clone();
+        let owned_snap;
+        let snap_ref = match snap {
+            Some(s) => s,
+            None => {
+                owned_snap = self.snapshot();
+                &owned_snap
+            }
+        };
+        let view = self.build_hud_view_state(&hud_cfg, snap_ref);
+        if let Some(ref hud) = *self.native_hud.lock().unwrap_or_else(|p| p.into_inner()) {
+            hud.update(view);
+        }
+    }
+
+    /// On Windows, uses a pure-Win32 layered HUD window (~0.5 MB, 0% idle CPU, no second WebView2).
+    /// Non-Windows targets keep the lazy WebView2 HUD window fallback.
+    pub fn apply_hud(self: &Arc<Self>, hud: &HudConfig) {
+        #[cfg(windows)]
+        {
+            if self.shutting_down.load(Ordering::Acquire) || !hud.visible {
+                self.remove_own_hwnd("hud");
+                let old = self
+                    .native_hud
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take();
+                if let Some(mut h) = old {
+                    h.shutdown();
                 }
                 return;
             }
-
-            let hud_win = match app.get_webview_window("hud") {
-                Some(w) => w,
-                None => match WebviewWindowBuilder::new(
-                    &app,
-                    "hud",
-                    WebviewUrl::App("index.html#hud".into()),
-                )
-                .title("Cadence HUD")
-                .inner_size(244.0, 92.0)
-                .decorations(false)
-                .transparent(true)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .resizable(false)
-                .maximizable(false)
-                .focused(false)
-                .focusable(false)
-                .shadow(false)
-                .visible(false)
-                .build()
-                {
-                    Ok(w) => w,
-                    Err(_) => return,
-                },
-            };
-
-            let _ = hud_win.set_ignore_cursor_events(hud_cfg.click_through);
-            #[cfg(windows)]
-            {
-                crate::platform::webview_mem_win32::set_webview_low_memory(&hud_win);
-                // Apply WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW AFTER set_ignore_cursor_events
-                // so tao 0.38's GWL_EXSTYLE rewrite does not wipe them out.
-                apply_hud_exstyles(&hud_win);
-                if let Some(h) = extract_hwnd(&hud_win) {
-                    rt.set_own_hwnd("hud", h);
-                }
-                if let Some((x, y)) =
-                    compute_hud_position(&hud_win, hud_cfg.corner, hud_cfg.custom_x, hud_cfg.custom_y)
-                {
-                    show_hud_no_activate(&hud_win, x, y);
-                } else {
-                    show_hud_no_activate(&hud_win, 40, 40);
-                }
+            let snap = self.snapshot();
+            let view = self.build_hud_view_state(hud, &snap);
+            let mut guard = self.native_hud.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(ref existing) = *guard {
+                existing.update(view);
+            } else {
+                let rt_hwnd = Arc::clone(self);
+                let on_hwnd: Arc<dyn Fn(Option<isize>) + Send + Sync> = Arc::new(move |h| {
+                    if let Some(raw) = h {
+                        rt_hwnd.set_own_hwnd("hud", raw);
+                    } else {
+                        rt_hwnd.remove_own_hwnd("hud");
+                    }
+                });
+                let rt_moved = Arc::clone(self);
+                let move_seq = Arc::new(AtomicU64::new(0));
+                let on_moved: Arc<dyn Fn(i32, i32) + Send + Sync> = Arc::new(move |x, y| {
+                    let seq = move_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                    let seq_check = Arc::clone(&move_seq);
+                    let rt_save = Arc::clone(&rt_moved);
+                    std::thread::spawn(move || {
+                        let _save_guard =
+                            rt_save.save_lock.lock().unwrap_or_else(|p| p.into_inner());
+                        if seq != seq_check.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let updated = {
+                            let mut s = rt_save.store.lock().unwrap_or_else(|p| p.into_inner());
+                            s.ui.hud.corner = crate::models::HudCorner::Custom;
+                            s.ui.hud.custom_x = Some(x);
+                            s.ui.hud.custom_y = Some(y);
+                            s.sanitize();
+                            s.clone()
+                        };
+                        let _ =
+                            ProfileStorage::save_atomic_sanitized(&rt_save.config_path, &updated);
+                        if seq == seq_check.load(Ordering::SeqCst) && rt_save.should_emit_to_webview()
+                        {
+                            let _ = rt_save.app.emit("cadence:store-updated", &updated);
+                        }
+                    });
+                });
+                *guard = Some(NativeHudOverlay::start(view, on_hwnd, on_moved));
             }
-            #[cfg(not(windows))]
-            {
+        }
+        #[cfg(not(windows))]
+        {
+            let hud_cfg = hud.clone();
+            let app = self.app.clone();
+
+            let _ = self.app.run_on_main_thread(move || {
+                if !hud_cfg.visible {
+                    if let Some(existing) = app.get_webview_window("hud") {
+                        let _ = existing.destroy();
+                    }
+                    return;
+                }
+
+                let hud_win = match app.get_webview_window("hud") {
+                    Some(w) => w,
+                    None => match WebviewWindowBuilder::new(
+                        &app,
+                        "hud",
+                        WebviewUrl::App("index.html#hud".into()),
+                    )
+                    .title("Cadence HUD")
+                    .inner_size(244.0, 92.0)
+                    .decorations(false)
+                    .transparent(true)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .maximizable(false)
+                    .focused(false)
+                    .focusable(false)
+                    .shadow(false)
+                    .visible(false)
+                    .build()
+                    {
+                        Ok(w) => w,
+                        Err(_) => return,
+                    },
+                };
+
+                let _ = hud_win.set_ignore_cursor_events(hud_cfg.click_through);
                 let _ = hud_win.show();
-            }
-        });
+            });
+        }
     }
 
     pub fn shutdown(&self) {
@@ -2229,6 +2384,14 @@ impl CadenceRuntime {
                 .take();
             if let Some(mut b) = border {
                 b.shutdown();
+            }
+            let hud = self
+                .native_hud
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(mut h) = hud {
+                h.shutdown();
             }
         }
     }

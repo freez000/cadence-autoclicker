@@ -1,4 +1,4 @@
-import { memo, type CSSProperties } from "react";
+import { memo, type CSSProperties, useMemo } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -9,7 +9,7 @@ import {
   Menu,
 } from "lucide-react";
 
-import { useKeyboardVisualState } from "../lib/inputVisualStore";
+import { useKeyIsPressed } from "../lib/inputVisualStore";
 import {
   FULL_MAIN_ROWS,
   FULL_NAV_KEYS,
@@ -26,6 +26,28 @@ interface Keyboard3DStageProps {
   animIntensity: number;
   animSpeed: number;
   onSelectKey: (vk: number, label: string) => void;
+}
+
+const FULL_MAIN_ITEMS = FULL_MAIN_ROWS.flat();
+
+function buildKeyStyle(k: KeycapDef): CSSProperties | undefined {
+  if (!k.units && !k.gridCol && !k.gridRow) return undefined;
+  const style: CSSProperties = {};
+  if (k.units) style.gridColumn = `span ${k.units}`;
+  if (k.gridCol) style.gridColumn = k.gridCol;
+  if (k.gridRow) style.gridRow = k.gridRow;
+  return style;
+}
+
+const KEY_STYLE_MAP = new Map<string, CSSProperties | undefined>();
+for (const item of FULL_MAIN_ITEMS) {
+  if (!("spacer" in item)) KEY_STYLE_MAP.set(item.id, buildKeyStyle(item));
+}
+for (const k of FULL_NAV_KEYS) {
+  KEY_STYLE_MAP.set(k.id, buildKeyStyle(k));
+}
+for (const k of FULL_NUMPAD_KEYS) {
+  KEY_STYLE_MAP.set(k.id, buildKeyStyle(k));
 }
 
 function renderLegend(k: KeycapDef) {
@@ -54,31 +76,26 @@ function renderLegend(k: KeycapDef) {
   }
 }
 
-function KeycapButton({
+const KeycapButton = memo(function KeycapButton({
   k,
-  selectedVk,
-  pressedVk,
-  pressedVks,
+  isSelected,
+  pressedProp,
   onSelectKey,
 }: {
   k: KeycapDef;
-  selectedVk: number;
-  pressedVk: number | null;
-  pressedVks?: readonly number[];
+  isSelected: boolean;
+  pressedProp: boolean;
   onSelectKey: (vk: number, label: string) => void;
 }) {
-  const isSelected = selectedVk === k.vk && k.id !== "np-ent";
-  const isPressed = pressedVk === k.vk || Boolean(pressedVks?.includes(k.vk));
-  const style: CSSProperties = {};
-  if (k.units) style.gridColumn = `span ${k.units}`;
-  if (k.gridCol) style.gridColumn = k.gridCol;
-  if (k.gridRow) style.gridRow = k.gridRow;
+  const livePressed = useKeyIsPressed(k.vk);
+  const isPressed = pressedProp || livePressed;
+  const legend = useMemo(() => renderLegend(k), [k]);
 
   return (
     <button
       type="button"
       className={`key-well ${k.isFRow ? "key-well--frow" : ""} ${k.isMod ? "key-well--mod" : ""}`}
-      style={style}
+      style={KEY_STYLE_MAP.get(k.id)}
       data-selected={isSelected}
       data-pressed={isPressed}
       aria-label={k.ariaLabel}
@@ -87,14 +104,12 @@ function KeycapButton({
     >
       <span className="key-skirt" aria-hidden="true" />
       <span className="key-face">
-        <span className="key-crown">
-          <span className="key-legend">{renderLegend(k)}</span>
-          {isSelected && <span className="key-led" aria-hidden="true" />}
-        </span>
+        <span className="key-legend">{legend}</span>
+        {isSelected && <span className="key-led" aria-hidden="true" />}
       </span>
     </button>
   );
-}
+});
 
 export const Keyboard3DStage = memo(function Keyboard3DStage({
   selectedVk,
@@ -105,23 +120,24 @@ export const Keyboard3DStage = memo(function Keyboard3DStage({
   animSpeed,
   onSelectKey,
 }: Keyboard3DStageProps) {
-  const live = useKeyboardVisualState();
-  const effectivePressedVks =
-    pressedVks && pressedVks.length > 0
-      ? [...live.heldVks, ...pressedVks]
-      : live.heldVks;
-  const effectivePressedVk = pressedVk ?? live.pulsedVk;
-  const stageStyle = {
-    "--anim-intensity": String(animIntensity),
-    "--anim-speed": String(animSpeed),
-  } as CSSProperties;
+  const stageStyle = useMemo(
+    () =>
+      ({
+        "--anim-intensity": String(animIntensity),
+        "--anim-speed": String(animSpeed),
+      }) as CSSProperties,
+    [animIntensity, animSpeed]
+  );
+
+  const isPressedProp = (vk: number) =>
+    pressedVk === vk || Boolean(pressedVks?.includes(vk));
 
   return (
     <div className="stage-3d" data-anim-preset={animPreset} style={stageStyle}>
       <div className="kbd-chassis-full" role="group" aria-label="3D Mechanical Keyboard">
         {/* Main 60-track ANSI Block */}
         <div className="kbd-block kbd-block--main">
-          {FULL_MAIN_ROWS.flat().map((item) =>
+          {FULL_MAIN_ITEMS.map((item) =>
             "spacer" in item ? (
               <span
                 key={item.id}
@@ -132,9 +148,8 @@ export const Keyboard3DStage = memo(function Keyboard3DStage({
               <KeycapButton
                 key={item.id}
                 k={item}
-                selectedVk={selectedVk}
-                pressedVk={effectivePressedVk}
-                pressedVks={effectivePressedVks}
+                isSelected={selectedVk === item.vk && item.id !== "np-ent"}
+                pressedProp={isPressedProp(item.vk)}
                 onSelectKey={onSelectKey}
               />
             )
@@ -147,9 +162,8 @@ export const Keyboard3DStage = memo(function Keyboard3DStage({
             <KeycapButton
               key={k.id}
               k={k}
-              selectedVk={selectedVk}
-              pressedVk={effectivePressedVk}
-              pressedVks={effectivePressedVks}
+              isSelected={selectedVk === k.vk && k.id !== "np-ent"}
+              pressedProp={isPressedProp(k.vk)}
               onSelectKey={onSelectKey}
             />
           ))}
@@ -166,9 +180,8 @@ export const Keyboard3DStage = memo(function Keyboard3DStage({
             <KeycapButton
               key={k.id}
               k={k}
-              selectedVk={selectedVk}
-              pressedVk={effectivePressedVk}
-              pressedVks={effectivePressedVks}
+              isSelected={selectedVk === k.vk && k.id !== "np-ent"}
+              pressedProp={isPressedProp(k.vk)}
               onSelectKey={onSelectKey}
             />
           ))}

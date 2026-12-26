@@ -13,10 +13,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
-    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HTTRANSPARENT, HWND_TOPMOST,
-    MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-    ULW_ALPHA, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, UpdateLayeredWindow,
+    HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 // Odd dimension so center pixel (22, 22) aligns 1:1 with target screen coordinate (x, y).
@@ -87,7 +87,6 @@ impl ReticleOverlay {
 
                 hwnd_thread.store(hwnd.0 as usize as isize, Ordering::Release);
                 paint_reticle_bitmap(hwnd, 0, 0);
-                let mut visible = false;
 
                 while !quit_thread.load(Ordering::Acquire) {
                     // Always drain ALL queued commands first, coalescing ShowAt moves.
@@ -115,10 +114,8 @@ impl ReticleOverlay {
                             RETICLE_SIZE,
                             SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         );
-                        visible = true;
                     } else if should_hide {
                         let _ = ShowWindow(hwnd, SW_HIDE);
-                        visible = false;
                     }
 
                     // Always pump Win32 window + thread messages on every iteration.
@@ -131,8 +128,7 @@ impl ReticleOverlay {
                     if quit_thread.load(Ordering::Acquire) {
                         break;
                     }
-                    let wait_ms = if visible { 16 } else { 200 };
-                    if let Ok(cmd) = rx.recv_timeout(std::time::Duration::from_millis(wait_ms)) {
+                    let _ = rx.recv_timeout(std::time::Duration::from_millis(200)).map(|cmd| {
                         match cmd {
                             ReticleCmd::ShowAt { x, y } => {
                                 let _ = SetWindowPos(
@@ -144,17 +140,16 @@ impl ReticleOverlay {
                                     RETICLE_SIZE,
                                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                                 );
-                                visible = true;
                             }
                             ReticleCmd::Hide => {
                                 let _ = ShowWindow(hwnd, SW_HIDE);
-                                visible = false;
                             }
                         }
-                    }
+                    });
                 }
 
                 let _ = DestroyWindow(hwnd);
+                let _ = UnregisterClassW(class_name, Some(hinst));
                 hwnd_thread.store(0, Ordering::Release);
             })
             .ok();
@@ -181,6 +176,7 @@ impl ReticleOverlay {
 
     pub fn shutdown(&mut self) {
         self.quit.store(true, Ordering::Release);
+        let _ = self.tx.try_send(ReticleCmd::Hide);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }

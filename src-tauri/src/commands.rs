@@ -97,40 +97,60 @@ pub fn get_state(rt: State<'_, Arc<CadenceRuntime>>) -> FullAppState {
 pub async fn save_store(
     mut store: AppConfigStore,
     rt: State<'_, Arc<CadenceRuntime>>,
-) -> Result<AppConfigStore, String> {
+) -> Result<(), String> {
     let rt_arc = Arc::clone(rt.inner());
     tauri::async_runtime::spawn_blocking(move || {
         store.sanitize();
         let _save_guard = rt_arc.save_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let (aot_changed, hud_changed, reticle_changed, new_aot, new_hud) = {
+        ProfileStorage::save_atomic_sanitized(&rt_arc.config_path, &store)?;
+        let (aot_changed, hud_changed, reticle_changed, telemetry_changed, new_aot, new_hud) = {
             let mut cur = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner());
             let prev_aot = cur.ui.always_on_top;
             let prev_hud = cur.ui.hud.clone();
-            let prev_mouse = cur.active_profile();
+            let prev_prof = cur.active_profile();
             let prev_reticle = (
-                prev_mouse.mouse.position_mode.clone(),
-                prev_mouse.mouse.show_fixed_reticle,
+                prev_prof.mouse.position_mode.clone(),
+                prev_prof.mouse.show_fixed_reticle,
             );
-            let next_mouse = store.active_profile();
+            let prev_tel_sig = (
+                cur.active_profile_id.clone(),
+                prev_prof.name.clone(),
+                prev_prof.target_window.enabled,
+                prev_prof.target_window.process_name.clone(),
+                prev_prof.target_window.title_contains.clone(),
+                prev_prof.mouse.hotkey.as_ref().map(|h| h.label.clone()),
+            );
+
+            let next_prof = store.active_profile();
             let next_reticle = (
-                next_mouse.mouse.position_mode.clone(),
-                next_mouse.mouse.show_fixed_reticle,
+                next_prof.mouse.position_mode.clone(),
+                next_prof.mouse.show_fixed_reticle,
+            );
+            let next_tel_sig = (
+                store.active_profile_id.clone(),
+                next_prof.name.clone(),
+                next_prof.target_window.enabled,
+                next_prof.target_window.process_name.clone(),
+                next_prof.target_window.title_contains.clone(),
+                next_prof.mouse.hotkey.as_ref().map(|h| h.label.clone()),
             );
             let next_aot = store.ui.always_on_top;
             let next_hud = store.ui.hud.clone();
-            *cur = store.clone();
+            let tel_changed = prev_tel_sig != next_tel_sig;
+
+            *cur = store;
             rt_arc
                 .minimize_to_tray
-                .store(store.ui.minimize_to_tray, Ordering::Release);
+                .store(cur.ui.minimize_to_tray, Ordering::Release);
             (
                 prev_aot != next_aot,
                 prev_hud != next_hud,
                 prev_reticle != next_reticle,
+                tel_changed,
                 next_aot,
                 next_hud,
             )
         };
-        ProfileStorage::save_atomic(&rt_arc.config_path, &store)?;
         if aot_changed {
             let app = rt_arc.app.clone();
             let _ = rt_arc.app.run_on_main_thread(move || {
@@ -141,13 +161,22 @@ pub async fn save_store(
         }
         if hud_changed {
             rt_arc.apply_hud(&new_hud);
+        } else {
+            #[cfg(windows)]
+            rt_arc.sync_native_hud(None);
         }
         if reticle_changed {
             rt_arc.sync_reticle();
         }
-        let _ = rt_arc.app.emit("cadence:store-updated", &store);
-        rt_arc.emit_telemetry(true);
-        Ok(store)
+        if telemetry_changed {
+            rt_arc.emit_telemetry(true);
+        }
+        #[cfg(not(windows))]
+        if let Some(hud_win) = rt_arc.app.get_webview_window("hud") {
+            let cur = rt_arc.store.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let _ = hud_win.emit("cadence:store-updated", &cur);
+        }
+        Ok(())
     })
     .await
     .map_err(|e| format!("save_store task failed: {}", e))?

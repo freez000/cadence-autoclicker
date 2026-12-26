@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -19,10 +19,33 @@ import {
 } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
+import { useSaveFlash } from "../lib/inputVisualStore";
 import { bridge } from "../lib/tauriBridge";
 import type { Profile, TabId } from "../types/cadence";
 import { BrandMark } from "./BrandMark";
 import { MonoTooltip } from "./ui/MonoTooltip";
+
+function SaveFlashCheck({ label }: { label: string }) {
+  const saved = useSaveFlash();
+  return (
+    <Check
+      size={12}
+      strokeWidth={2}
+      className="save-flash"
+      data-saved={saved}
+      aria-label={label}
+    />
+  );
+}
+
+function SaveFlashLabel({ label }: { label: string }) {
+  const saved = useSaveFlash();
+  return (
+    <span className="save-flash" data-saved={saved}>
+      {label}
+    </span>
+  );
+}
 
 interface TitlebarProps {
   activeTab: TabId;
@@ -34,7 +57,6 @@ interface TitlebarProps {
   onRenameProfile: (id: string, name: string) => void;
   onDuplicateProfile: (id: string) => void;
   onDeleteProfile: (id: string) => void;
-  savedFlash: boolean;
   alwaysOnTop: boolean;
   onToggleAlwaysOnTop: () => void;
   hudVisible: boolean;
@@ -44,7 +66,7 @@ interface TitlebarProps {
   strings: I18nStrings;
 }
 
-export function Titlebar({
+export const Titlebar = memo(function Titlebar({
   activeTab,
   onSelectTab,
   profiles,
@@ -54,7 +76,6 @@ export function Titlebar({
   onRenameProfile,
   onDuplicateProfile,
   onDeleteProfile,
-  savedFlash,
   alwaysOnTop,
   onToggleAlwaysOnTop,
   hudVisible,
@@ -150,13 +171,7 @@ export function Titlebar({
           >
             <SlidersHorizontal size={12} strokeWidth={1.75} />
             <span className="profile-pill-name">{activeProfile?.name ?? "Default"}</span>
-            <Check
-              size={12}
-              strokeWidth={2}
-              className="save-flash"
-              data-saved={savedFlash}
-              aria-label={strings.autoSaved}
-            />
+            <SaveFlashCheck label={strings.autoSaved} />
             <ChevronDown size={12} strokeWidth={1.75} />
           </button>
 
@@ -164,9 +179,7 @@ export function Titlebar({
             <div className="profile-popover" role="menu">
               <div className="profile-popover-header">
                 <span>{strings.profiles}</span>
-                <span className="save-flash" data-saved={savedFlash}>
-                  {strings.autoSaved}
-                </span>
+                <SaveFlashLabel label={strings.autoSaved} />
               </div>
               <div className="profile-list">
                 {profiles.map((p) => {
@@ -327,4 +340,4 @@ export function Titlebar({
       </div>
     </header>
   );
-}
+});

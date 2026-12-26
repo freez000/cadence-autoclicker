@@ -27,7 +27,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.4.5",
+    version: "0.4.6",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -35,11 +35,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.4.5")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.4.6")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.4.5 Complete Interactive Coverage", () => {
+describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -178,7 +178,14 @@ describe("Cadence v0.4.5 Complete Interactive Coverage", () => {
     const gapInput = screen.getByLabelText("Default gap");
     fireEvent.change(gapInput, { target: { value: "120" } });
     fireEvent.click(screen.getByRole("button", { name: "Apply all" }));
-    expect(screen.getByLabelText("Delay after step 1")).toHaveValue("120");
+    const delayBtn = screen.getByLabelText("Delay after step 1");
+    expect(delayBtn).toHaveTextContent("120");
+    fireEvent.click(delayBtn);
+    const delayInput = screen.getByLabelText("Delay after step 1") as HTMLInputElement;
+    expect(delayInput.tagName).toBe("INPUT");
+    expect(delayInput).toHaveValue("120");
+    fireEvent.keyDown(delayInput, { key: "Enter" });
+    expect(screen.getByLabelText("Delay after step 1").tagName).toBe("BUTTON");
 
     // Mute step 2 (S)
     const muteBtns = screen.getAllByRole("button", { name: "Disable step" });
@@ -658,7 +665,7 @@ describe("Cadence v0.4.5 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.4.5",
+      version: "0.4.6",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();
@@ -799,7 +806,7 @@ describe("Cadence v0.4.5 Complete Interactive Coverage", () => {
       resolveState?.({
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.4.5",
+        version: "0.4.6",
       });
       await Promise.resolve();
     });

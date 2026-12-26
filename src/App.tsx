@@ -25,6 +25,7 @@ import {
   setMouseHeld as storeSetMouseHeld,
   triggerKeyPulse,
   triggerMousePulse,
+  triggerSaveFlash,
 } from "./lib/inputVisualStore";
 import {
   bridge,
@@ -117,9 +118,8 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.4.5");
+  const [version, setVersion] = useState("0.4.6");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
-  const [savedFlash, setSavedFlash] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
   const [conflictLabel, setConflictLabel] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ open: boolean; x: number; y: number }>({
@@ -134,7 +134,6 @@ function MainWindow() {
   const pickTargetRef = useRef<{ kind: "mouse" } | { kind: "macro_step"; stepId: string }>({
     kind: "mouse",
   });
-  const flashTimer = useRef<number | null>(null);
   const saveDebounceTimer = useRef<number | null>(null);
   const pendingSaveRef = useRef<AppConfigStore | null>(null);
 
@@ -146,49 +145,37 @@ function MainWindow() {
   const activeProfile =
     store.profiles.find((p) => p.id === store.active_profile_id) ?? store.profiles[0];
 
-  const triggerSaveFlash = useCallback(() => {
-    setSavedFlash(true);
-    if (flashTimer.current) window.clearTimeout(flashTimer.current);
-    flashTimer.current = window.setTimeout(() => setSavedFlash(false), 1200);
+  const persistStore = useCallback((next: AppConfigStore) => {
+    if (saveDebounceTimer.current !== null) {
+      window.clearTimeout(saveDebounceTimer.current);
+      saveDebounceTimer.current = null;
+    }
+    pendingSaveRef.current = null;
+    setStore(next);
+    storeRef.current = next;
+    void bridge.saveStore(next).then((saved) => {
+      if (saved) triggerSaveFlash();
+    });
   }, []);
 
-  const persistStore = useCallback(
-    (next: AppConfigStore) => {
-      if (saveDebounceTimer.current !== null) {
-        window.clearTimeout(saveDebounceTimer.current);
-        saveDebounceTimer.current = null;
-      }
+  const persistStoreDebounced = useCallback((next: AppConfigStore) => {
+    setStore(next);
+    storeRef.current = next;
+    pendingSaveRef.current = next;
+    if (saveDebounceTimer.current !== null) {
+      window.clearTimeout(saveDebounceTimer.current);
+    }
+    saveDebounceTimer.current = window.setTimeout(() => {
+      saveDebounceTimer.current = null;
+      const toSave = pendingSaveRef.current;
       pendingSaveRef.current = null;
-      setStore(next);
-      storeRef.current = next;
-      void bridge.saveStore(next).then((saved) => {
-        if (saved) triggerSaveFlash();
-      });
-    },
-    [triggerSaveFlash]
-  );
-
-  const persistStoreDebounced = useCallback(
-    (next: AppConfigStore) => {
-      setStore(next);
-      storeRef.current = next;
-      pendingSaveRef.current = next;
-      if (saveDebounceTimer.current !== null) {
-        window.clearTimeout(saveDebounceTimer.current);
+      if (toSave) {
+        void bridge.saveStore(toSave).then((saved) => {
+          if (saved) triggerSaveFlash();
+        });
       }
-      saveDebounceTimer.current = window.setTimeout(() => {
-        saveDebounceTimer.current = null;
-        const toSave = pendingSaveRef.current;
-        pendingSaveRef.current = null;
-        if (toSave) {
-          void bridge.saveStore(toSave).then((saved) => {
-            if (saved) triggerSaveFlash();
-          });
-        }
-      }, 150);
-    },
-    [triggerSaveFlash]
-  );
+    }, 150);
+  }, []);
 
   const triggerVisualPulse = useCallback((kind: "mouse" | "key", code: string, vk: number | null) => {
     if (storeRef.current.ui.anim_preset === "off") return;
@@ -425,32 +412,6 @@ function MainWindow() {
             triggerVisualPulse(p.kind, p.code, p.vk);
           }
         }),
-        bridge.onLiveInput((p) => {
-          if (cancelled) return;
-          // Always process releases even if live_gui_preview was toggled off mid-hold.
-          if (p.pressed === false) {
-            if (p.kind === "mouse") {
-              const btn: MouseButtonKind =
-                p.code === "right" ? "right" : p.code === "middle" ? "middle" : "left";
-              setMouseHeld(btn, false);
-            } else if (p.vk !== null) {
-              setKeyHeld(p.vk, false);
-            }
-            return;
-          }
-          if (!storeRef.current.ui.live_gui_preview) return;
-          if (p.pressed === true) {
-            if (p.kind === "mouse") {
-              const btn: MouseButtonKind =
-                p.code === "right" ? "right" : p.code === "middle" ? "middle" : "left";
-              setMouseHeld(btn, true);
-            } else if (p.vk !== null) {
-              setKeyHeld(p.vk, true);
-            }
-          } else {
-            triggerVisualPulse(p.kind, p.code, p.vk);
-          }
-        }),
         bridge.onStoreUpdated((next) => {
           if (!cancelled) {
             setStore(next);
@@ -530,7 +491,6 @@ function MainWindow() {
     return () => {
       cancelled = true;
       unsubs.forEach((fn) => fn());
-      if (flashTimer.current) window.clearTimeout(flashTimer.current);
     };
   }, [applyCapturedBinding, persistStore, setKeyHeld, setMouseHeld, triggerVisualPulse]);
 
@@ -639,7 +599,7 @@ function MainWindow() {
       if (!src) return;
       const copyId = `profile-${Date.now()}`;
       const copy = {
-        ...JSON.parse(JSON.stringify(src)),
+        ...structuredClone(src),
         id: copyId,
         name: `${src.name} (${strings.copySuffix})`,
       };
@@ -674,56 +634,86 @@ function MainWindow() {
     void bridge.listOpenWindows().then(setWindows);
   }, []);
 
-  const contextItems: ContextMenuItem[] = [
-    {
-      id: "ctx-mouse",
-      label: telemetry.mouse_running ? strings.stopClicking : strings.startClicking,
-      shortcut: activeProfile.mouse.hotkey?.label,
-      icon: Mouse,
-      onSelect: () => void bridge.toggleModule("mouse").then(setTelemetry),
+  const handleSwitchProfile = useCallback(
+    (id: string) => {
+      persistStore({ ...storeRef.current, active_profile_id: id });
     },
-    {
-      id: "ctx-kbd",
-      label: telemetry.keyboard_running ? strings.stopKeys : strings.startKeys,
-      shortcut: activeProfile.keyboard.hotkey?.label,
-      icon: Keyboard,
-      onSelect: () => void bridge.toggleModule("keyboard").then(setTelemetry),
-    },
-    {
-      id: "ctx-panic",
-      label: strings.panicStop,
-      shortcut: store.ui.panic_hotkey?.label,
-      icon: OctagonX,
-      onSelect: () => void bridge.stopAll().then(setTelemetry),
-    },
-    { id: "ctx-sep-1", label: "", separator: true, onSelect: () => {} },
-    {
-      id: "ctx-hud",
-      label: strings.toggleHud,
-      icon: PictureInPicture2,
-      onSelect: () => {
-        const hud = { ...store.ui.hud, visible: !store.ui.hud.visible };
-        setStore((s) => ({ ...s, ui: { ...s.ui, hud } }));
-        void bridge.applyHudSettings(hud);
-      },
-    },
-    {
-      id: "ctx-pin",
-      label: strings.alwaysOnTop,
-      icon: Pin,
-      onSelect: () => {
-        const next = !store.ui.always_on_top;
-        setStore((s) => ({ ...s, ui: { ...s.ui, always_on_top: next } }));
-        void bridge.setAlwaysOnTop(next);
-      },
-    },
-    {
-      id: "ctx-settings",
-      label: strings.tabSettings,
-      icon: Settings2,
-      onSelect: () => setActiveTab("settings"),
-    },
-  ];
+    [persistStore]
+  );
+
+  const handleToggleAlwaysOnTop = useCallback(() => {
+    const cur = storeRef.current;
+    const next = !cur.ui.always_on_top;
+    const updated = { ...cur, ui: { ...cur.ui, always_on_top: next } };
+    storeRef.current = updated;
+    setStore(updated);
+    void bridge.setAlwaysOnTop(next);
+  }, []);
+
+  const handleToggleHud = useCallback(() => {
+    const cur = storeRef.current;
+    const hud = { ...cur.ui.hud, visible: !cur.ui.hud.visible };
+    const updated = { ...cur, ui: { ...cur.ui, hud } };
+    storeRef.current = updated;
+    setStore(updated);
+    void bridge.applyHudSettings(hud);
+  }, []);
+
+  const handleMinimizeMain = useCallback(() => {
+    void bridge.minimizeMain();
+  }, []);
+
+  const handleCloseMain = useCallback(() => {
+    if (captureRef.current.mode !== "none") {
+      cancelCapture();
+    }
+    void bridge.closeMain();
+  }, [cancelCapture]);
+
+  const contextItems: ContextMenuItem[] = ctxMenu.open
+    ? [
+        {
+          id: "ctx-mouse",
+          label: telemetry.mouse_running ? strings.stopClicking : strings.startClicking,
+          shortcut: activeProfile.mouse.hotkey?.label,
+          icon: Mouse,
+          onSelect: () => void bridge.toggleModule("mouse").then(setTelemetry),
+        },
+        {
+          id: "ctx-kbd",
+          label: telemetry.keyboard_running ? strings.stopKeys : strings.startKeys,
+          shortcut: activeProfile.keyboard.hotkey?.label,
+          icon: Keyboard,
+          onSelect: () => void bridge.toggleModule("keyboard").then(setTelemetry),
+        },
+        {
+          id: "ctx-panic",
+          label: strings.panicStop,
+          shortcut: store.ui.panic_hotkey?.label,
+          icon: OctagonX,
+          onSelect: () => void bridge.stopAll().then(setTelemetry),
+        },
+        { id: "ctx-sep-1", label: "", separator: true, onSelect: () => {} },
+        {
+          id: "ctx-hud",
+          label: strings.toggleHud,
+          icon: PictureInPicture2,
+          onSelect: handleToggleHud,
+        },
+        {
+          id: "ctx-pin",
+          label: strings.alwaysOnTop,
+          icon: Pin,
+          onSelect: handleToggleAlwaysOnTop,
+        },
+        {
+          id: "ctx-settings",
+          label: strings.tabSettings,
+          icon: Settings2,
+          onSelect: () => setActiveTab("settings"),
+        },
+      ]
+    : [];
 
   return (
     <div
@@ -738,31 +728,17 @@ function MainWindow() {
         onSelectTab={setActiveTab}
         profiles={store.profiles}
         activeProfileId={store.active_profile_id}
-        onSwitchProfile={(id) => persistStore({ ...store, active_profile_id: id })}
+        onSwitchProfile={handleSwitchProfile}
         onCreateProfile={createProfile}
         onRenameProfile={renameProfile}
         onDuplicateProfile={duplicateProfile}
         onDeleteProfile={deleteProfile}
-        savedFlash={savedFlash}
         alwaysOnTop={store.ui.always_on_top}
-        onToggleAlwaysOnTop={() => {
-          const next = !store.ui.always_on_top;
-          setStore((s) => ({ ...s, ui: { ...s.ui, always_on_top: next } }));
-          void bridge.setAlwaysOnTop(next);
-        }}
+        onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
         hudVisible={store.ui.hud.visible}
-        onToggleHud={() => {
-          const hud = { ...store.ui.hud, visible: !store.ui.hud.visible };
-          setStore((s) => ({ ...s, ui: { ...s.ui, hud } }));
-          void bridge.applyHudSettings(hud);
-        }}
-        onMinimize={() => void bridge.minimizeMain()}
-        onClose={() => {
-          if (captureRef.current.mode !== "none") {
-            cancelCapture();
-          }
-          void bridge.closeMain();
-        }}
+        onToggleHud={handleToggleHud}
+        onMinimize={handleMinimizeMain}
+        onClose={handleCloseMain}
         strings={strings}
       />
 
@@ -792,7 +768,6 @@ function MainWindow() {
             onChangePreset={changePreset}
             onTestButton={(btn) => {
               triggerVisualPulse("mouse", btn, null);
-              void bridge.testPulse("mouse", btn, null);
             }}
             onToggleRun={() => void bridge.toggleModule("mouse").then(setTelemetry)}
             onStartCaptureHotkey={() => startCapture({ mode: "hotkey", slot: "mouse" })}
@@ -825,7 +800,6 @@ function MainWindow() {
             onChangePreset={changePreset}
             onTestKey={(vk, label) => {
               triggerVisualPulse("key", label, vk);
-              void bridge.testPulse("key", label, vk);
             }}
             onToggleRun={() => void bridge.toggleModule("keyboard").then(setTelemetry)}
             onStartCaptureTargetKey={() => startCapture({ mode: "target_key" })}
@@ -842,6 +816,9 @@ function MainWindow() {
             onRefreshWindows={refreshWindows}
             onChange={(macro_config) =>
               updateActiveProfile((p) => ({ ...p, macro_config }))
+            }
+            onChangeDebounced={(macro_config) =>
+              updateActiveProfileDebounced((p) => ({ ...p, macro_config }))
             }
             onTogglePlay={() => void bridge.toggleModule("macro").then(setTelemetry)}
             onStartRecordSession={(opts) => void bridge.startMacroRecordingSession(opts)}
@@ -907,7 +884,6 @@ function MainWindow() {
             onStartCaptureSlot={(slot) => startCapture({ mode: "hotkey", slot })}
             onTestPulse={(kind, code, vk) => {
               triggerVisualPulse(kind, code, vk);
-              void bridge.testPulse(kind, code, vk);
             }}
             strings={strings}
           />

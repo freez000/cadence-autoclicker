@@ -157,7 +157,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.4.5",
+        version: "0.4.6",
       };
     }
     return tauriInvoke<FullAppState>("get_state");
@@ -165,7 +165,8 @@ export const bridge = {
 
   async saveStore(store: AppConfigStore): Promise<AppConfigStore> {
     if (!isTauriEnv()) return store;
-    return tauriInvoke<AppConfigStore>("save_store", { store });
+    await tauriInvoke<void>("save_store", { store });
+    return store;
   },
 
   async toggleModule(module: ModuleKind): Promise<TelemetrySnapshot> {

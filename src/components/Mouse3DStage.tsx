@@ -1,6 +1,6 @@
 import { memo, type CSSProperties } from "react";
 
-import { useMouseVisualState } from "../lib/inputVisualStore";
+import { useMouseButtonIsPressed } from "../lib/inputVisualStore";
 import type { AnimPreset, MouseButtonKind } from "../types/cadence";
 
 interface Mouse3DStageProps {
@@ -100,9 +100,8 @@ const MouseTriggerButton = memo(function MouseTriggerButton({
   pressedProp: boolean;
   onSelectAndTest: (button: MouseButtonKind) => void;
 }) {
-  const live = useMouseVisualState();
-  const isPressed =
-    pressedProp || live.pulsedButton === btn || live.heldButtons.includes(btn);
+  const livePressed = useMouseButtonIsPressed(btn);
+  const isPressed = pressedProp || livePressed;
 
   if (btn === "middle") {
     return (

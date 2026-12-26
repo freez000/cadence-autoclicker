@@ -437,28 +437,16 @@
 .beacon[data-running="true"]:not([data-state="paused"]) {
   background: var(--accent-green);
   box-shadow: 0 0 7px var(--accent-green-glow);
-  animation: beacon-pulse 1.4s ease-in-out infinite;
 }
 
 .beacon[data-state="paused"] {
   background: var(--accent-amber);
   box-shadow: 0 0 7px var(--accent-amber-glow);
-  animation: beacon-pulse 1.4s ease-in-out infinite;
 }
 
 .beacon[data-state="idle"] {
   background: var(--accent-red-dim);
   box-shadow: 0 0 5px var(--accent-red-glow);
-}
-
-@keyframes beacon-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
 }
 
 /* Mouse Tab Layouts (compact default without 3D mouse, or split with 3D mouse) */
@@ -631,6 +619,7 @@
 .macro-row-wrap {
   display: flex;
   flex-direction: column;
+  contain: layout style;
 }
 
 .macro-row {
@@ -642,6 +631,7 @@
   border-bottom: 1px solid #181818;
   border-left: 2px solid transparent;
   cursor: pointer;
+  contain: layout style;
   transition: background-color 110ms ease, border-color 110ms ease, opacity 120ms ease;
 }
 
@@ -707,6 +697,7 @@
   background: #0c0c0d;
   border-bottom: 1px solid #181818;
   border-left: 2px solid #3f3f46;
+  contain: layout style;
 }
 
 .macro-block-drawer--nested {
@@ -724,6 +715,7 @@
   padding: 3px 6px;
   border-radius: 4px;
   font-size: 11px;
+  contain: layout style;
   transition: background-color 100ms ease;
 }
 
@@ -753,6 +745,7 @@
   padding: 2px 6px;
   border-radius: 3px;
   font-size: 10.5px;
+  contain: layout style;
 }
 
 .macro-point-row:hover {
@@ -800,7 +793,6 @@
 .macro-row[data-executing="true"] {
   background: rgba(34, 197, 94, 0.22);
   border-left: 3px solid var(--accent-green);
-  box-shadow: inset 0 0 12px rgba(34, 197, 94, 0.14);
   color: #ffffff;
   transition: background-color 60ms ease, border-color 60ms ease;
 }
@@ -837,6 +829,27 @@
 .macro-rep-btn:hover {
   background: var(--bg-hover);
   color: var(--ink-peak);
+}
+
+.macro-gap-btn {
+  width: 100%;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-ctrl);
+  background: var(--bg-well);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  text-align: center;
+  cursor: text;
+  transition: border-color 110ms ease;
+}
+
+.macro-gap-btn:hover,
+.macro-gap-btn:focus-visible {
+  border-color: var(--ink-peak);
 }
 
 .macro-gap-input {

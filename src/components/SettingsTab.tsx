@@ -108,9 +108,7 @@ const MotionPreviewWell = memo(function MotionPreviewWell({
           >
             <span className="key-skirt" aria-hidden="true" />
             <span className="key-face">
-              <span className="key-crown">
-                <span className="key-legend">{k.label}</span>
-              </span>
+              <span className="key-legend">{k.label}</span>
             </span>
           </button>
         ))}
@@ -125,9 +123,7 @@ const MotionPreviewWell = memo(function MotionPreviewWell({
       >
         <span className="key-skirt" aria-hidden="true" />
         <span className="key-face">
-          <span className="key-crown">
-            <span className="key-legend">LMB</span>
-          </span>
+          <span className="key-legend">LMB</span>
         </span>
       </button>
     </div>

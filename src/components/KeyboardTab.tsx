@@ -1,3 +1,4 @@
+import { useCallback, useRef } from "react";
 import { Eye, EyeOff, Keyboard as KeyboardIcon, Play, Square } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
@@ -56,6 +57,18 @@ export function KeyboardTab({
   onStartCaptureHotkey,
   strings,
 }: KeyboardTabProps) {
+  const configRef = useRef(config);
+  const onChangeRef = useRef(onChange);
+  const onTestKeyRef = useRef(onTestKey);
+  configRef.current = config;
+  onChangeRef.current = onChange;
+  onTestKeyRef.current = onTestKey;
+
+  const handleSelectKey = useCallback((vk: number, label: string) => {
+    onChangeRef.current({ ...configRef.current, target_vk: vk, target_label: label });
+    onTestKeyRef.current(vk, label);
+  }, []);
+
   const effectiveInterval =
     config.rate_mode === "cps"
       ? Math.max(1, Math.round(1000 / Math.max(0.1, config.kps)))
@@ -122,10 +135,7 @@ export function KeyboardTab({
             animPreset={animPreset}
             animIntensity={animIntensity}
             animSpeed={animSpeed}
-            onSelectKey={(vk, label) => {
-              onChange({ ...config, target_vk: vk, target_label: label });
-              onTestKey(vk, label);
-            }}
+            onSelectKey={handleSelectKey}
           />
         </section>
       ) : (

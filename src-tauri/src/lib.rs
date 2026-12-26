@@ -110,7 +110,10 @@ fn restore_main_window(app: &tauri::AppHandle) {
         #[cfg(windows)]
         crate::platform::webview_mem_win32::resume_webview_from_tray(&w);
         if let Some(rt) = app.try_state::<Arc<CadenceRuntime>>() {
-            rt.main_visible.store(true, std::sync::atomic::Ordering::Release);
+            rt.main_suspended
+                .store(false, std::sync::atomic::Ordering::Release);
+            rt.main_visible
+                .store(true, std::sync::atomic::Ordering::Release);
             rt.emit_telemetry(true);
         }
         let _ = w.unminimize();
@@ -138,13 +141,12 @@ pub fn run() {
             let rt = CadenceRuntime::new(app.handle().clone(), config_path);
 
             // Register main root HWND for WebView2-safe anti-self-click protection.
-            // The lazy HUD window registers/unregisters itself on create/destroy.
+            // Native Win32 HUD registers/unregisters itself automatically on start/shutdown.
             #[cfg(windows)]
             if let Some(main_win) = app.get_webview_window("main") {
                 if let Some(h) = crate::platform::hud_win32::extract_hwnd(&main_win) {
                     rt.set_own_hwnd("main", h);
                 }
-                crate::platform::webview_mem_win32::set_webview_low_memory(&main_win);
             }
 
             let toggle_item =
@@ -257,6 +259,8 @@ pub fn run() {
                             if let Some(rt) = app_handle.try_state::<Arc<CadenceRuntime>>() {
                                 rt.main_visible
                                     .store(false, std::sync::atomic::Ordering::Release);
+                                rt.main_suspended
+                                    .store(true, std::sync::atomic::Ordering::Release);
                                 if rt.has_active_capture() {
                                     rt.cancel_capture();
                                 }
@@ -281,6 +285,44 @@ pub fn run() {
                             }
                         }
                     }
+                    WindowEvent::Focused(focused) => {
+                        #[cfg(windows)]
+                        {
+                            let app_handle = window.app_handle();
+                            if let (Some(rt), Some(main_win)) = (
+                                app_handle.try_state::<Arc<CadenceRuntime>>(),
+                                app_handle.get_webview_window("main"),
+                            ) {
+                                if *focused {
+                                    if rt
+                                        .main_suspended
+                                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                                    {
+                                        rt.main_visible
+                                            .store(true, std::sync::atomic::Ordering::Release);
+                                        crate::platform::webview_mem_win32::resume_webview_from_tray(
+                                            &main_win,
+                                        );
+                                        rt.emit_telemetry(true);
+                                    } else {
+                                        crate::platform::webview_mem_win32::set_webview_normal_memory(
+                                            &main_win,
+                                        );
+                                    }
+                                } else if rt
+                                    .main_visible
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                                    && !rt
+                                        .main_suspended
+                                        .load(std::sync::atomic::Ordering::Acquire)
+                                {
+                                    crate::platform::webview_mem_win32::set_webview_low_memory(
+                                        &main_win,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     WindowEvent::Resized(_) => {
                         // Belt-and-suspenders guard: main window must never stay maximized/fullscreen.
                         if window.is_maximized().unwrap_or(false) {
@@ -288,6 +330,38 @@ pub fn run() {
                         }
                         if window.is_fullscreen().unwrap_or(false) {
                             let _ = window.set_fullscreen(false);
+                        }
+                        #[cfg(windows)]
+                        {
+                            let app_handle = window.app_handle();
+                            if let (Some(rt), Some(main_win)) = (
+                                app_handle.try_state::<Arc<CadenceRuntime>>(),
+                                app_handle.get_webview_window("main"),
+                            ) {
+                                if window.is_minimized().unwrap_or(false) {
+                                    if !rt
+                                        .main_suspended
+                                        .swap(true, std::sync::atomic::Ordering::AcqRel)
+                                    {
+                                        rt.main_visible
+                                            .store(false, std::sync::atomic::Ordering::Release);
+                                        crate::platform::webview_mem_win32::suspend_webview_for_tray(
+                                            &main_win,
+                                        );
+                                    }
+                                } else if window.is_visible().unwrap_or(false)
+                                    && rt
+                                        .main_suspended
+                                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                                {
+                                    rt.main_visible
+                                        .store(true, std::sync::atomic::Ordering::Release);
+                                    crate::platform::webview_mem_win32::resume_webview_from_tray(
+                                        &main_win,
+                                    );
+                                    rt.emit_telemetry(true);
+                                }
+                            }
                         }
                     }
                     _ => {}

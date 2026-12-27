@@ -245,13 +245,11 @@ fn unique_epoch_id(prefix: &str, existing: impl Fn(&str) -> bool) -> String {
 pub async fn start_macro_recording_session(
     options: MacroRecordSessionOptions,
     rt: State<'_, Arc<CadenceRuntime>>,
-) -> Result<(), String> {
+) -> Result<TelemetrySnapshot, String> {
     let rt_arc = Arc::clone(rt.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        rt_arc.start_macro_recording_session(options);
-    })
-    .await
-    .map_err(|e| format!("start_macro_recording_session failed: {}", e))
+    tauri::async_runtime::spawn_blocking(move || rt_arc.start_macro_recording_session(options))
+        .await
+        .map_err(|e| format!("start_macro_recording_session failed: {}", e))?
 }
 
 #[tauri::command]

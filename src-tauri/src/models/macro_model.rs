@@ -118,6 +118,7 @@ pub enum MacroStep {
 
 pub const MAX_MACRO_STEPS: usize = 2_000;
 pub const MAX_GROUP_STEPS: usize = 500;
+pub const MAX_GROUP_DEPTH: usize = 4;
 pub const MAX_MOUSE_PATH_POINTS: usize = 5_000;
 pub const MAX_TOTAL_PATH_POINTS: usize = 25_000;
 pub const MAX_MACRO_NAME_CHARS: usize = 64;
@@ -184,10 +185,10 @@ impl MacroStep {
 
     pub fn sanitize(&mut self) {
         let mut budget = MAX_TOTAL_PATH_POINTS;
-        self.sanitize_with_budget(&mut budget);
+        self.sanitize_with_budget(&mut budget, 0);
     }
 
-    pub fn sanitize_with_budget(&mut self, point_budget: &mut usize) {
+    pub fn sanitize_with_budget(&mut self, point_budget: &mut usize, depth: usize) {
         match self {
             MacroStep::MouseClick {
                 repeat,
@@ -254,16 +255,22 @@ impl MacroStep {
                 *repeat = (*repeat).clamp(1, 999);
                 *delay_after_ms = (*delay_after_ms).min(600_000);
 
-                // Enforce max nesting depth 2: flatten any nested groups inside children.
-                {
+                // Preserve nested Group blocks up to MAX_GROUP_DEPTH.
+                // Any group encountered beyond MAX_GROUP_DEPTH is flattened (or dropped if muted).
+                if depth + 1 >= MAX_GROUP_DEPTH {
                     let mut flattened = Vec::with_capacity(steps.len());
                     fn drain_flat(list: Vec<MacroStep>, out: &mut Vec<MacroStep>, rem_depth: usize) {
                         for item in list {
                             if out.len() >= MAX_GROUP_STEPS {
                                 break;
                             }
-                            if let MacroStep::Group { steps: inner, .. } = item {
-                                if rem_depth > 0 {
+                            if let MacroStep::Group {
+                                steps: inner,
+                                enabled,
+                                ..
+                            } = item
+                            {
+                                if enabled && rem_depth > 0 {
                                     drain_flat(inner, out, rem_depth - 1);
                                 }
                             } else {
@@ -280,7 +287,7 @@ impl MacroStep {
                     steps.truncate(MAX_GROUP_STEPS);
                 }
                 for child in steps.iter_mut() {
-                    child.sanitize_with_budget(point_budget);
+                    child.sanitize_with_budget(point_budget, depth + 1);
                 }
             }
         }
@@ -322,8 +329,12 @@ pub struct MacroRecordSessionOptions {
     pub record_delays: bool,
     pub record_mouse_moves: bool,
     pub append: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub as_block: bool,
+    #[serde(default)]
+    pub active_macro_id: Option<String>,
+    #[serde(default)]
+    pub block_name_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -380,7 +391,7 @@ impl MacroScript {
         }
         let mut point_budget = MAX_TOTAL_PATH_POINTS;
         for step in &mut self.steps {
-            step.sanitize_with_budget(&mut point_budget);
+            step.sanitize_with_budget(&mut point_budget, 0);
         }
     }
 }
@@ -413,7 +424,7 @@ impl Default for MacroProfileConfig {
             record_delays: true,
             record_mouse_moves: false,
             record_countdown_secs: 0,
-            record_append: false,
+            record_append: true,
             record_as_block: true,
             record_mode: MacroRecordMode::Live,
             play_hotkey: Some(HotkeyBinding::key(0x77, "F8")), // VK_F8
@@ -445,5 +456,73 @@ impl MacroProfileConfig {
             .iter()
             .find(|m| m.id == self.active_macro_id)
             .unwrap_or(&self.macros[0])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_group(id: &str, name: &str, enabled: bool, steps: Vec<MacroStep>) -> MacroStep {
+        MacroStep::Group {
+            id: id.to_string(),
+            name: name.to_string(),
+            steps,
+            repeat: 2,
+            delay_after_ms: 40,
+            enabled,
+        }
+    }
+
+    fn mk_delay(id: &str, ms: u64) -> MacroStep {
+        MacroStep::Delay {
+            id: id.to_string(),
+            ms,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn nested_groups_preserved_up_to_max_depth_and_muted_deep_dropped() {
+        let mut s = mk_group(
+            "g0",
+            "L0",
+            true,
+            vec![mk_group(
+                "g1",
+                "L1",
+                true,
+                vec![mk_group(
+                    "g2",
+                    "L2",
+                    true,
+                    vec![mk_group(
+                        "g3",
+                        "L3",
+                        true,
+                        vec![
+                            mk_group("g4-muted", "DeepMuted", false, vec![mk_delay("d-drop", 50)]),
+                            mk_group("g4-ok", "DeepOk", true, vec![mk_delay("d-keep", 25)]),
+                        ],
+                    )],
+                )],
+            )],
+        );
+        s.sanitize();
+        let MacroStep::Group { steps: s1, repeat: r0, .. } = &s else {
+            panic!("expected g0");
+        };
+        assert_eq!(*r0, 2);
+        let MacroStep::Group { steps: s2, .. } = &s1[0] else {
+            panic!("expected g1");
+        };
+        let MacroStep::Group { steps: s3, .. } = &s2[0] else {
+            panic!("expected g2");
+        };
+        let MacroStep::Group { steps: s4, .. } = &s3[0] else {
+            panic!("expected g3");
+        };
+        assert_eq!(s4.len(), 1, "muted group beyond MAX_GROUP_DEPTH must be dropped");
+        assert!(matches!(s4[0], MacroStep::Delay { ms: 25, .. }));
     }
 }

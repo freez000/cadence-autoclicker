@@ -1,7 +1,7 @@
 {
   "name": "cadence-autoclicker",
   "private": true,
-  "version": "0.4.6",
+  "version": "0.5.0",
   "license": "MIT",
   "type": "module",
   "scripts": {

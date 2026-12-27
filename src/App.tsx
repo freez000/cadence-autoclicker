@@ -18,6 +18,7 @@ import { StatusFooter } from "./components/StatusFooter";
 import { Titlebar } from "./components/Titlebar";
 import { ContextMenu, type ContextMenuItem } from "./components/ui/ContextMenu";
 import { t } from "./lib/i18n";
+import { updateStepInTree } from "./lib/macroTree";
 import {
   clearAllHeld,
   clearAllVisuals,
@@ -118,7 +119,7 @@ function MainWindow() {
   const [activeTab, setActiveTab] = useState<TabId>("mouse");
   const [store, setStore] = useState<AppConfigStore>(createDefaultStore);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(createDefaultTelemetry);
-  const [version, setVersion] = useState("0.4.6");
+  const [version, setVersion] = useState("0.5.0");
   const [windows, setWindows] = useState<WindowEntry[]>([]);
   const [capture, setCapture] = useState<CaptureRequest>({ mode: "none" });
   const [conflictLabel, setConflictLabel] = useState<string | null>(null);
@@ -253,8 +254,7 @@ function MainWindow() {
             if (p.id !== curStore.active_profile_id) return p;
             const macros = p.macro_config.macros.map((m) => {
               if (m.id !== p.macro_config.active_macro_id) return m;
-              const steps = m.steps.map((s) => {
-                if (s.id !== stepId) return s;
+              const steps = updateStepInTree(m.steps, stepId, (s) => {
                 if (s.type === "key_tap") {
                   return {
                     ...s,
@@ -439,8 +439,8 @@ function MainWindow() {
                 if (p.id !== curStore.active_profile_id) return p;
                 const macros = p.macro_config.macros.map((m) => {
                   if (m.id !== p.macro_config.active_macro_id) return m;
-                  const steps = m.steps.map((s) =>
-                    s.id === target.stepId && (s.type === "mouse_click" || s.type === "mouse_move")
+                  const steps = updateStepInTree(m.steps, target.stepId, (s) =>
+                    s.type === "mouse_click" || s.type === "mouse_move"
                       ? { ...s, x: pt.x, y: pt.y }
                       : s
                   );
@@ -531,11 +531,12 @@ function MainWindow() {
       const mapped = domEventToLayoutVk(e);
       if (!mapped) return;
       const recHk = activeProfile.macro_config.record_hotkey;
-      const targetVk = recHk && !recHk.is_mouse ? recHk.vk : 0x78;
-      const modsOk =
-        !recHk || recHk.is_mouse || (!recHk.ctrl && !recHk.alt && !recHk.shift)
-          ? true
-          : e.ctrlKey === recHk.ctrl && e.altKey === recHk.alt && e.shiftKey === recHk.shift;
+      // When bound to a mouse button, do not silently hijack F9 in DOM fallback.
+      if (recHk && recHk.is_mouse) return;
+      const targetVk = recHk ? recHk.vk : 0x78;
+      const modsOk = !recHk
+        ? !e.ctrlKey && !e.altKey && !e.shiftKey
+        : e.ctrlKey === recHk.ctrl && e.altKey === recHk.alt && e.shiftKey === recHk.shift;
       if (mapped.vk === targetVk && modsOk) {
         e.preventDefault();
         handleStopMacroRecord();
@@ -821,7 +822,18 @@ function MainWindow() {
               updateActiveProfileDebounced((p) => ({ ...p, macro_config }))
             }
             onTogglePlay={() => void bridge.toggleModule("macro").then(setTelemetry)}
-            onStartRecordSession={(opts) => void bridge.startMacroRecordingSession(opts)}
+            onStartRecordSession={async (opts) => {
+              // Flush any pending debounced store save first so the backend sees the exact active sequence and flags.
+              if (saveDebounceTimer.current !== null) {
+                window.clearTimeout(saveDebounceTimer.current);
+                saveDebounceTimer.current = null;
+              }
+              pendingSaveRef.current = null;
+              await bridge.saveStore(storeRef.current);
+              const snap = await bridge.startMacroRecordingSession(opts);
+              setTelemetry(snap);
+              return snap;
+            }}
             onStopRecord={handleStopMacroRecord}
             onStartCapturePlayHotkey={() =>
               startCapture({ mode: "hotkey", slot: "macro_play" })

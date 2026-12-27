@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 use crate::core::engine::{
-    execute_keyboard_tick, execute_macro_step_with_stop, execute_mouse_tick, MacroExecContext,
+    execute_keyboard_tick, execute_macro_step_with_pulse, execute_mouse_tick, MacroExecContext,
     TickOutcome,
 };
 use crate::core::limits::LimitTracker;
@@ -138,11 +138,47 @@ impl Default for RuntimeCounters {
     }
 }
 
+static MACRO_REC_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn unique_rec_id(prefix: &str) -> String {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = MACRO_REC_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{}-{}", prefix, ms, seq)
+}
+
+fn collect_group_names_lower(steps: &[MacroStep], out: &mut std::collections::HashSet<String>) {
+    for step in steps {
+        if let MacroStep::Group { name, steps: inner, .. } = step {
+            out.insert(name.trim().to_lowercase());
+            collect_group_names_lower(inner, out);
+        }
+    }
+}
+
+fn next_recording_block_name(steps: &[MacroStep], prefix: &str) -> String {
+    let clean = prefix.trim();
+    let base = if clean.is_empty() { "Recording" } else { clean };
+    let mut existing = std::collections::HashSet::new();
+    collect_group_names_lower(steps, &mut existing);
+    let mut n: usize = 1;
+    loop {
+        let candidate = format!("{} {}", base, n);
+        if !existing.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 struct ActiveRecordSession {
     mode: MacroRecordMode,
     target_hwnd: Option<isize>,
     target_label: Option<String>,
     target_macro_id: Option<String>,
+    block_name_prefix: String,
     append: bool,
     as_block: bool,
     countdown_remaining: Option<u32>,
@@ -156,7 +192,8 @@ impl Default for ActiveRecordSession {
             target_hwnd: None,
             target_label: None,
             target_macro_id: None,
-            append: false,
+            block_name_prefix: "Recording".to_string(),
+            append: true,
             as_block: true,
             countdown_remaining: None,
             cancel_countdown: Arc::new(AtomicBool::new(false)),
@@ -177,6 +214,7 @@ pub struct CadenceRuntime {
     pub minimize_to_tray: AtomicBool,
     shutting_down: AtomicBool,
     worker_lifecycle_lock: Mutex<()>,
+    record_lifecycle_lock: Mutex<()>,
     pub guard: Arc<Mutex<GuardStatus>>,
     pub macro_step_index: Arc<Mutex<Option<usize>>>,
     pub uipi_warning: Arc<Mutex<Option<String>>>,
@@ -224,6 +262,7 @@ impl CadenceRuntime {
             minimize_to_tray: AtomicBool::new(minimize_to_tray),
             shutting_down: AtomicBool::new(false),
             worker_lifecycle_lock: Mutex::new(()),
+            record_lifecycle_lock: Mutex::new(()),
             guard: Arc::new(Mutex::new(GuardStatus::Clear)),
             macro_step_index: Arc::new(Mutex::new(None)),
             uipi_warning: Arc::new(Mutex::new(None)),
@@ -343,8 +382,10 @@ impl CadenceRuntime {
         let p = store.active_profile();
         let mouse_bg_fixed = matches!(p.mouse.position_mode, PositionMode::Fixed { .. })
             && p.mouse.fixed_click_mode == FixedClickMode::Background;
-        let macro_bg = p.macro_config.active_macro().replay_target
-            == MacroReplayTarget::BackgroundWindow;
+        let active_macro = p.macro_config.active_macro();
+        let macro_bg = active_macro.replay_target == MacroReplayTarget::BackgroundWindow
+            && (active_macro.captured_window_hwnd.is_some()
+                || (p.target_window.enabled && p.target_window.hwnd.is_some()));
         TriggerBindings {
             mouse_hotkey: p.mouse.hotkey.clone(),
             mouse_mode: p.mouse.trigger_mode,
@@ -361,8 +402,11 @@ impl CadenceRuntime {
 
     fn is_macro_background(&self) -> bool {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-        store.active_profile().macro_config.active_macro().replay_target
-            == MacroReplayTarget::BackgroundWindow
+        let p = store.active_profile();
+        let active_macro = p.macro_config.active_macro();
+        active_macro.replay_target == MacroReplayTarget::BackgroundWindow
+            && (active_macro.captured_window_hwnd.is_some()
+                || (p.target_window.enabled && p.target_window.hwnd.is_some()))
     }
 
     fn is_mouse_background_fixed(&self) -> bool {
@@ -803,11 +847,36 @@ impl CadenceRuntime {
                         h.matches_event(*vk, *ctrl, *alt, *shift, false)
                     }
                 }
-                (RawInputEvent::KeyDown { vk, .. }, None) => *vk == 0x78,
+                (
+                    RawInputEvent::KeyDown {
+                        vk,
+                        ctrl,
+                        alt,
+                        shift,
+                        ..
+                    },
+                    None,
+                ) => {
+                    let matches_panic = bindings.panic_hotkey.as_ref().is_some_and(|p| {
+                        let no_mods = !p.ctrl && !p.alt && !p.shift;
+                        if no_mods {
+                            !p.is_mouse && p.vk == *vk
+                        } else {
+                            p.matches_event(*vk, *ctrl, *alt, *shift, false)
+                        }
+                    });
+                    *vk == 0x78 || matches_panic
+                }
                 (RawInputEvent::KeyUp { vk, .. }, Some(h)) => {
                     !h.is_mouse && h.vk == *vk && !h.ctrl && !h.alt && !h.shift
                 }
-                (RawInputEvent::KeyUp { vk, .. }, None) => *vk == 0x78,
+                (RawInputEvent::KeyUp { vk, .. }, None) => {
+                    let matches_panic = bindings
+                        .panic_hotkey
+                        .as_ref()
+                        .is_some_and(|p| !p.is_mouse && p.vk == *vk && !p.ctrl && !p.alt && !p.shift);
+                    *vk == 0x78 || matches_panic
+                }
                 (
                     RawInputEvent::MouseDown { button_vk, .. }
                     | RawInputEvent::MouseUp { button_vk, .. },
@@ -849,12 +918,13 @@ impl CadenceRuntime {
                     }
                 }
                 if allow {
-                    let ignore_vk = bindings
-                        .macro_record_hotkey
-                        .as_ref()
-                        .filter(|h| !h.is_mouse)
-                        .map(|h| h.vk)
-                        .or(Some(0x78));
+                    // Only ignore the bare VK if the stop hotkey has NO modifiers and is NOT a mouse button.
+                    // For modifier chords (e.g. Ctrl+Shift+R) or mouse bindings, keep typing R / F9.
+                    let ignore_vk = match bindings.macro_record_hotkey.as_ref() {
+                        Some(h) if !h.is_mouse && !h.ctrl && !h.alt && !h.shift => Some(h.vk),
+                        Some(_) => None,
+                        None => Some(0x78),
+                    };
                     let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
                     rec.record(&event, self.now_ms(), ignore_vk);
                 }
@@ -989,6 +1059,11 @@ impl CadenceRuntime {
                 target_hwnd = None;
                 target_label = None;
             }
+            let prefix = if store.ui.language == "fr" {
+                "Enregistrement".to_string()
+            } else {
+                "Recording".to_string()
+            };
             MacroRecordSessionOptions {
                 mode,
                 target_hwnd,
@@ -998,12 +1073,23 @@ impl CadenceRuntime {
                 record_mouse_moves: mc.record_mouse_moves,
                 append: mc.record_append,
                 as_block: mc.record_as_block,
+                active_macro_id: Some(mc.active_macro_id.clone()),
+                block_name_prefix: Some(prefix),
             }
         };
-        self.start_macro_recording_session(opts);
+        let _ = self.start_macro_recording_session(opts);
     }
 
     pub fn cancel_macro_countdown(&self) {
+        let _rl = self
+            .record_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.cancel_macro_countdown_locked();
+        self.emit_telemetry(true);
+    }
+
+    fn cancel_macro_countdown_locked(&self) {
         {
             let mut sess = self.record_session.lock().unwrap_or_else(|p| p.into_inner());
             sess.cancel_countdown.store(true, Ordering::Release);
@@ -1021,28 +1107,55 @@ impl CadenceRuntime {
         }
         #[cfg(windows)]
         self.hide_rec_border();
-        self.emit_telemetry(true);
     }
 
-    pub fn start_macro_recording_session(self: &Arc<Self>, opts: MacroRecordSessionOptions) {
+    pub fn start_macro_recording_session(
+        self: &Arc<Self>,
+        mut opts: MacroRecordSessionOptions,
+    ) -> Result<TelemetrySnapshot, String> {
+        let _rl = self
+            .record_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if self.shutting_down.load(Ordering::Acquire) {
-            return;
+            return Err("application is shutting down".to_string());
         }
-        self.cancel_macro_countdown();
+        #[cfg(windows)]
+        if self
+            .hook_thread
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+        {
+            return Err("Global input hook unavailable".to_string());
+        }
+        self.cancel_macro_countdown_locked();
         // Mutual exclusion: stop any running clicker/macro before recording.
-        self.stop_all();
+        self.stop_all_workers_only();
 
+        // Automatically fall back to Live mode if Window target is missing or stale.
         #[cfg(windows)]
         if opts.mode == MacroRecordMode::Window
             && !opts.target_hwnd.is_some_and(Win32WindowInspector::is_valid_window)
         {
-            self.emit_telemetry(true);
-            return;
+            opts.mode = MacroRecordMode::Live;
+            opts.target_hwnd = None;
+            opts.target_label = None;
         }
 
-        let updated_store = {
+        let (active_macro_id, block_name_prefix, updated_store) = {
             let _save_guard = self.save_lock.lock().unwrap_or_else(|p| p.into_inner());
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            let lang_prefix = if store.ui.language == "fr" {
+                "Enregistrement"
+            } else {
+                "Recording"
+            };
+            let prefix = opts
+                .block_name_prefix
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| lang_prefix.to_string());
             let active_id = {
                 let mc = &mut store.active_profile_mut().macro_config;
                 mc.record_delays = opts.record_delays;
@@ -1051,14 +1164,18 @@ impl CadenceRuntime {
                 mc.record_as_block = opts.as_block;
                 mc.record_mode = opts.mode;
                 mc.record_countdown_secs = opts.countdown_secs.min(10);
+                if let Some(ref req_id) = opts.active_macro_id {
+                    if mc.macros.iter().any(|m| m.id == *req_id) {
+                        mc.active_macro_id = req_id.clone();
+                    }
+                }
                 mc.active_macro_id.clone()
             };
             let snap = store.clone();
             drop(store);
             let _ = ProfileStorage::save_atomic(&self.config_path, &snap);
-            (active_id, snap)
+            (active_id, prefix, snap)
         };
-        let (active_macro_id, updated_store) = updated_store;
         let _ = self.app.emit("cadence:store-updated", &updated_store);
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -1069,6 +1186,7 @@ impl CadenceRuntime {
             sess.target_hwnd = opts.target_hwnd;
             sess.target_label = opts.target_label.clone();
             sess.target_macro_id = Some(active_macro_id);
+            sess.block_name_prefix = block_name_prefix;
             sess.append = opts.append;
             sess.as_block = opts.as_block;
             sess.countdown_remaining = if countdown > 0 { Some(countdown) } else { None };
@@ -1081,8 +1199,9 @@ impl CadenceRuntime {
                 opts.target_hwnd,
                 opts.record_delays,
                 opts.record_mouse_moves,
+                &cancel_flag,
             );
-            return;
+            return Ok(self.snapshot());
         }
 
         let rt = Arc::clone(self);
@@ -1127,20 +1246,20 @@ impl CadenceRuntime {
                         thread::sleep(Duration::from_millis(100));
                     }
                 }
-                {
-                    let mut sess = rt.record_session.lock().unwrap_or_else(|p| p.into_inner());
-                    if cancel_flag.load(Ordering::Acquire) {
-                        return;
-                    }
-                    sess.countdown_remaining = None;
-                }
-                rt.begin_recording_now(mode, target_hwnd, record_delays, record_mouse_moves);
+                rt.begin_recording_now(
+                    mode,
+                    target_hwnd,
+                    record_delays,
+                    record_mouse_moves,
+                    &cancel_flag,
+                );
             })
             .ok();
         *self
             .countdown_handle
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = handle;
+        Ok(self.snapshot())
     }
 
     fn begin_recording_now(
@@ -1149,8 +1268,9 @@ impl CadenceRuntime {
         target_hwnd: Option<isize>,
         record_delays: bool,
         record_mouse_moves: bool,
+        cancel_flag: &AtomicBool,
     ) {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire) || cancel_flag.load(Ordering::Acquire) {
             return;
         }
         #[cfg(windows)]
@@ -1168,6 +1288,9 @@ impl CadenceRuntime {
                     }
                 }
             }
+            if cancel_flag.load(Ordering::Acquire) {
+                return;
+            }
             if mode == MacroRecordMode::Window {
                 if let Some(h) = target_hwnd {
                     self.show_rec_border_window(h);
@@ -1179,10 +1302,17 @@ impl CadenceRuntime {
             }
         }
         {
+            let mut sess = self.record_session.lock().unwrap_or_else(|p| p.into_inner());
+            if cancel_flag.load(Ordering::Acquire) || self.shutting_down.load(Ordering::Acquire) {
+                #[cfg(windows)]
+                self.hide_rec_border();
+                return;
+            }
+            sess.countdown_remaining = None;
             let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
             rec.start(record_delays, record_mouse_moves);
+            self.counters.macro_recording.store(true, Ordering::Release);
         }
-        self.counters.macro_recording.store(true, Ordering::Release);
         #[cfg(windows)]
         if let Some(ref ht) = *self.hook_thread.lock().unwrap_or_else(|p| p.into_inner()) {
             ht.set_record_moves(record_mouse_moves);
@@ -1192,7 +1322,15 @@ impl CadenceRuntime {
     }
 
     pub fn stop_macro_recording(&self) -> Vec<MacroStep> {
-        let (mode, target_hwnd, target_label, target_macro_id, append, as_block) = {
+        let _rl = self
+            .record_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.stop_macro_recording_locked()
+    }
+
+    fn stop_macro_recording_locked(&self) -> Vec<MacroStep> {
+        let (mode, target_hwnd, target_label, target_macro_id, block_name_prefix, append, as_block) = {
             let mut sess = self.record_session.lock().unwrap_or_else(|p| p.into_inner());
             sess.cancel_countdown.store(true, Ordering::Release);
             sess.countdown_remaining = None;
@@ -1201,6 +1339,7 @@ impl CadenceRuntime {
                 sess.target_hwnd,
                 sess.target_label.clone(),
                 sess.target_macro_id.take(),
+                sess.block_name_prefix.clone(),
                 sess.append,
                 sess.as_block,
             )
@@ -1235,32 +1374,13 @@ impl CadenceRuntime {
             let mut rec = self.recorder.lock().unwrap_or_else(|p| p.into_inner());
             compact_recorded_steps(rec.stop())
         };
-        if as_block && steps.len() >= 2 {
-            let block_name = if mode == MacroRecordMode::Window {
-                target_label
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "Capture".to_string())
-            } else {
-                "Capture".to_string()
-            };
-            let mut block = MacroStep::Group {
-                id: format!("blk-{}", self.now_ms()),
-                name: block_name,
-                steps,
-                repeat: 1,
-                delay_after_ms: 0,
-                enabled: true,
-            };
-            block.sanitize();
-            steps = vec![block];
-        }
         if !steps.is_empty() {
             let _save_guard = self.save_lock.lock().unwrap_or_else(|p| p.into_inner());
-            let updated_store = {
+            let (updated_store, committed_steps) = {
                 let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
                 let dest_id = target_macro_id
                     .unwrap_or_else(|| store.active_profile().macro_config.active_macro_id.clone());
+                let mut final_steps = steps;
                 if let Some(script) = store
                     .active_profile_mut()
                     .macro_config
@@ -1268,19 +1388,37 @@ impl CadenceRuntime {
                     .iter_mut()
                     .find(|m| m.id == dest_id)
                 {
-                    if append {
-                        let base = script.steps.len() + 1;
-                        let now_tag = self.now_ms();
-                        let appended: Vec<MacroStep> = steps
+                    if as_block {
+                        // In Replace mode compute block number against an empty list so it starts at 1.
+                        let name_basis: &[MacroStep] = if append { &script.steps } else { &[] };
+                        let block_name = next_recording_block_name(name_basis, &block_name_prefix);
+                        let blk_id = unique_rec_id("blk");
+                        let retagged_children: Vec<MacroStep> = final_steps
                             .iter()
                             .enumerate()
-                            .map(|(i, s)| {
-                                retag_step_id(s, format!("rec-{}-{}", now_tag, base + i))
-                            })
+                            .map(|(i, s)| retag_step_id(s, format!("{}-{}", blk_id, i + 1)))
                             .collect();
-                        script.steps.extend(appended);
+                        let mut block = MacroStep::Group {
+                            id: blk_id,
+                            name: block_name,
+                            steps: retagged_children,
+                            repeat: 1,
+                            delay_after_ms: 0,
+                            enabled: true,
+                        };
+                        block.sanitize();
+                        final_steps = vec![block];
                     } else {
-                        script.steps = steps.clone();
+                        final_steps = final_steps
+                            .iter()
+                            .map(|s| retag_step_id(s, unique_rec_id("rec")))
+                            .collect();
+                    }
+
+                    if append {
+                        script.steps.extend(final_steps.clone());
+                    } else {
+                        script.steps = final_steps.clone();
                     }
                     if mode == MacroRecordMode::Window && target_hwnd.is_some() {
                         script.captured_window_hwnd = target_hwnd;
@@ -1289,9 +1427,11 @@ impl CadenceRuntime {
                         script.captured_window_hwnd = None;
                         script.captured_window_label = None;
                     }
+                    script.sanitize();
                 }
-                store.clone()
+                (store.clone(), final_steps)
             };
+            steps = committed_steps;
             let _ = ProfileStorage::save_atomic(&self.config_path, &updated_store);
             let _ = self.app.emit("cadence:store-updated", &updated_store);
         }
@@ -1401,13 +1541,13 @@ impl CadenceRuntime {
             }
             ModuleKind::Macro => {
                 self.counters.macro_running.store(false, Ordering::Release);
-                *self.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                if self.should_emit_to_webview() {
-                    let _ = self.app.emit("cadence:macro-step", Option::<usize>::None);
-                }
                 let worker = self.macro_worker.lock().unwrap_or_else(|p| p.into_inner()).take();
                 if let Some(w) = worker {
                     w.join();
+                }
+                *self.macro_step_index.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                if self.should_emit_to_webview() {
+                    let _ = self.app.emit("cadence:macro-step", Option::<usize>::None);
                 }
             }
         }
@@ -1420,19 +1560,26 @@ impl CadenceRuntime {
         self.emit_telemetry(true);
     }
 
-    pub fn stop_all(&self) {
+    fn stop_all_workers_only(&self) {
         self.request_stop_all_nonblocking();
-        {
-            let _lc = self
-                .worker_lifecycle_lock
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            self.stop_module_locked(ModuleKind::Mouse);
-            self.stop_module_locked(ModuleKind::Keyboard);
-            self.stop_module_locked(ModuleKind::Macro);
-        }
+        let _lc = self
+            .worker_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.stop_module_locked(ModuleKind::Mouse);
+        self.stop_module_locked(ModuleKind::Keyboard);
+        self.stop_module_locked(ModuleKind::Macro);
+    }
+
+    pub fn stop_all(&self) {
+        self.stop_all_workers_only();
+        let _rl = self
+            .record_lifecycle_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        self.cancel_macro_countdown_locked();
         if self.counters.macro_recording.load(Ordering::Acquire) {
-            let _ = self.stop_macro_recording();
+            let _ = self.stop_macro_recording_locked();
         }
         self.set_guard(GuardStatus::Clear);
         self.emit_telemetry(true);
@@ -1962,19 +2109,40 @@ impl CadenceRuntime {
                 let _timer_guard = Win32TimerGuard::acquire();
                 #[cfg(windows)]
                 let injector = Win32InputInjector;
-                #[cfg(windows)]
-                let inspector = Win32WindowInspector::new(std::process::id());
 
-                let (script, target, own) = {
+                let (script, target) = {
                     let s = rt.store.lock().unwrap_or_else(|p| p.into_inner());
                     let p = s.active_profile();
-                    let o = rt.own_ctx.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     (
                         p.macro_config.active_macro().clone(),
                         p.target_window.clone(),
-                        o,
                     )
                 };
+
+                #[cfg(windows)]
+                let inspector = if target.enabled {
+                    Win32WindowInspector::new(std::process::id())
+                } else {
+                    Win32WindowInspector::new_light(std::process::id())
+                };
+
+                // If Direct playback starts from GUI Play with a locked target window,
+                // bring that target window to the foreground so playback begins immediately.
+                #[cfg(windows)]
+                if script.replay_target == MacroReplayTarget::Direct && target.enabled {
+                    if let Some(h) = target.hwnd {
+                        if Win32WindowInspector::is_valid_window(h) {
+                            let own = rt.own_ctx.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                            let is_own = inspector
+                                .window_info(h)
+                                .is_some_and(|info| SafetyPolicy::is_own_window(&info, &own));
+                            if !is_own {
+                                focus_window(h);
+                                thread::sleep(Duration::from_millis(35));
+                            }
+                        }
+                    }
+                }
 
                 if script.steps.is_empty() {
                     rt.counters.macro_running.store(false, Ordering::Release);
@@ -1990,6 +2158,9 @@ impl CadenceRuntime {
                     if flag_clone.load(Ordering::Acquire) {
                         break;
                     }
+                    let own = rt.own_ctx.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    let mut did_work_or_sleep = false;
+
                     for (idx, step) in script.steps.iter().enumerate() {
                         if flag_clone.load(Ordering::Acquire) {
                             break 'outer;
@@ -2017,6 +2188,8 @@ impl CadenceRuntime {
                             if flag_clone.load(Ordering::Acquire) {
                                 break 'outer;
                             }
+                            let mut slept_in_step = false;
+                            let mut pulsed_in_step = false;
                             #[cfg(windows)]
                             let out = {
                                 let sig_sleep = Arc::clone(&sig_clone);
@@ -2028,7 +2201,7 @@ impl CadenceRuntime {
                                     replay_target: script.replay_target,
                                     captured_hwnd: script.captured_window_hwnd,
                                 };
-                                execute_macro_step_with_stop(
+                                execute_macro_step_with_pulse(
                                     step,
                                     script.speed_multiplier,
                                     exec_ctx,
@@ -2037,6 +2210,7 @@ impl CadenceRuntime {
                                     &tracking,
                                     &inspector,
                                     |ms| {
+                                        slept_in_step = true;
                                         let capped_jitter = jitter_ms.min(ms / 2);
                                         let wait = compute_jittered_interval_ms(
                                             ms,
@@ -2051,10 +2225,32 @@ impl CadenceRuntime {
                                         );
                                     },
                                     || flag_stop.load(Ordering::Acquire),
+                                    |leaf| {
+                                        pulsed_in_step = true;
+                                        match leaf {
+                                            MacroStep::MouseClick { button, .. } => {
+                                                let code = match button {
+                                                    MouseButtonKind::Left => "left",
+                                                    MouseButtonKind::Right => "right",
+                                                    MouseButtonKind::Middle => "middle",
+                                                };
+                                                rt.emit_pulse("mouse", code, None);
+                                            }
+                                            MacroStep::KeyTap { vk, label, .. }
+                                            | MacroStep::KeyDown { vk, label, .. } => {
+                                                rt.emit_pulse("key", label, Some(*vk));
+                                            }
+                                            _ => {}
+                                        }
+                                    },
                                 )
                             };
                             #[cfg(not(windows))]
                             let out = TickOutcome::Executed;
+
+                            if slept_in_step || pulsed_in_step {
+                                did_work_or_sleep = true;
+                            }
 
                             if flag_clone.load(Ordering::Acquire) {
                                 break 'outer;
@@ -2063,26 +2259,17 @@ impl CadenceRuntime {
                             match out {
                                 TickOutcome::Executed => {
                                     rt.set_guard(GuardStatus::Clear);
-                                    match step {
-                                        MacroStep::MouseClick { button, .. } => {
-                                            let code = match button {
-                                                MouseButtonKind::Left => "left",
-                                                MouseButtonKind::Right => "right",
-                                                MouseButtonKind::Middle => "middle",
-                                            };
-                                            rt.emit_pulse("mouse", code, None);
-                                        }
-                                        MacroStep::KeyTap { vk, label, .. }
-                                        | MacroStep::KeyDown { vk, label, .. } => {
-                                            rt.emit_pulse("key", label, Some(*vk));
-                                        }
-                                        _ => {}
-                                    }
                                     rt.emit_telemetry(false);
                                     break;
                                 }
                                 TickOutcome::GuardBlocked(reason) => {
+                                    // Never keep keys or mouse buttons held down while blocked on a guard.
+                                    #[cfg(windows)]
+                                    tracking.release_all_held();
                                     rt.set_guard(reason);
+                                    if rt.should_emit_to_webview() {
+                                        let _ = rt.app.emit("cadence:macro-step", Some(idx));
+                                    }
                                     if !sleep_hybrid_interruptible(
                                         Duration::from_millis(100),
                                         &sig_clone,
@@ -2100,11 +2287,22 @@ impl CadenceRuntime {
                     match script.repeat_mode {
                         MacroRepeatMode::Once => break,
                         MacroRepeatMode::Count(n) if cycle >= n.max(1) => break,
-                        _ => {}
+                        _ => {
+                            // Prevent 100% CPU spin on all-muted / empty-group Loop macros.
+                            if !did_work_or_sleep
+                                && !sleep_hybrid_interruptible(
+                                    Duration::from_millis(50),
+                                    &sig_clone,
+                                    &flag_clone,
+                                )
+                            {
+                                break 'outer;
+                            }
+                        }
                     }
                 }
 
-                // Release ALL keys still held (including inside Group blocks, chords, or stopped delays).
+                // Release ALL keys and mouse buttons still held (including inside Group blocks, chords, or stopped delays).
                 #[cfg(windows)]
                 tracking.release_all_held();
 
@@ -2463,6 +2661,8 @@ struct TrackingInjector<'a> {
     inner: &'a Win32InputInjector,
     held_fg: Mutex<Vec<(u16, bool)>>,
     held_bg: Mutex<Vec<(isize, u16, bool)>>,
+    held_mouse_fg: Mutex<Vec<MouseButtonKind>>,
+    held_mouse_bg: Mutex<Vec<BackgroundHoldHandle>>,
 }
 
 #[cfg(windows)]
@@ -2472,10 +2672,24 @@ impl<'a> TrackingInjector<'a> {
             inner,
             held_fg: Mutex::new(Vec::new()),
             held_bg: Mutex::new(Vec::new()),
+            held_mouse_fg: Mutex::new(Vec::new()),
+            held_mouse_bg: Mutex::new(Vec::new()),
         }
     }
 
     fn release_all_held(&self) {
+        let m_bg: Vec<BackgroundHoldHandle> = std::mem::take(
+            &mut *self.held_mouse_bg.lock().unwrap_or_else(|p| p.into_inner()),
+        );
+        for handle in m_bg.into_iter().rev() {
+            let _ = self.inner.post_background_mouse_up(handle);
+        }
+        let m_fg: Vec<MouseButtonKind> = std::mem::take(
+            &mut *self.held_mouse_fg.lock().unwrap_or_else(|p| p.into_inner()),
+        );
+        for btn in m_fg.into_iter().rev() {
+            let _ = self.inner.send_mouse_up(btn);
+        }
         let bg: Vec<(isize, u16, bool)> = std::mem::take(
             &mut *self.held_bg.lock().unwrap_or_else(|p| p.into_inner()),
         );
@@ -2492,15 +2706,34 @@ impl<'a> TrackingInjector<'a> {
 }
 
 #[cfg(windows)]
+impl<'a> Drop for TrackingInjector<'a> {
+    fn drop(&mut self) {
+        self.release_all_held();
+    }
+}
+
+#[cfg(windows)]
 impl<'a> InputInjector for TrackingInjector<'a> {
     fn send_mouse_click(&self, button: MouseButtonKind) -> Result<(), InputError> {
         self.inner.send_mouse_click(button)
     }
     fn send_mouse_down(&self, button: MouseButtonKind) -> Result<(), InputError> {
-        self.inner.send_mouse_down(button)
+        let res = self.inner.send_mouse_down(button);
+        if res.is_ok() {
+            let mut g = self.held_mouse_fg.lock().unwrap_or_else(|p| p.into_inner());
+            if !g.contains(&button) {
+                g.push(button);
+            }
+        }
+        res
     }
     fn send_mouse_up(&self, button: MouseButtonKind) -> Result<(), InputError> {
-        self.inner.send_mouse_up(button)
+        let res = self.inner.send_mouse_up(button);
+        if res.is_ok() || matches!(res, Err(InputError::TargetNotFound)) {
+            let mut g = self.held_mouse_fg.lock().unwrap_or_else(|p| p.into_inner());
+            g.retain(|b| *b != button);
+        }
+        res
     }
     fn send_mouse_move(&self, x: i32, y: i32) -> Result<(), InputError> {
         self.inner.send_mouse_move(x, y)
@@ -2517,8 +2750,10 @@ impl<'a> InputInjector for TrackingInjector<'a> {
     }
     fn send_key_up(&self, vk: u16, extended: bool) -> Result<(), InputError> {
         let res = self.inner.send_key_up(vk, extended);
-        let mut g = self.held_fg.lock().unwrap_or_else(|p| p.into_inner());
-        g.retain(|(h, _)| *h != vk);
+        if res.is_ok() || matches!(res, Err(InputError::TargetNotFound)) {
+            let mut g = self.held_fg.lock().unwrap_or_else(|p| p.into_inner());
+            g.retain(|(h, _)| *h != vk);
+        }
         res
     }
     fn send_mouse_click_and_restore(
@@ -2549,11 +2784,30 @@ impl<'a> InputInjector for TrackingInjector<'a> {
         screen_y: i32,
         button: MouseButtonKind,
     ) -> Result<BackgroundHoldHandle, InputError> {
-        self.inner
-            .post_background_mouse_down(target_root_hwnd, screen_x, screen_y, button)
+        let res = self
+            .inner
+            .post_background_mouse_down(target_root_hwnd, screen_x, screen_y, button);
+        if let Ok(ref handle) = res {
+            let mut g = self.held_mouse_bg.lock().unwrap_or_else(|p| p.into_inner());
+            // Deduplicate by (hwnd, button), keeping the newest client coordinates.
+            if let Some(existing) = g
+                .iter_mut()
+                .find(|h| h.hwnd == handle.hwnd && h.button == handle.button)
+            {
+                *existing = *handle;
+            } else {
+                g.push(*handle);
+            }
+        }
+        res
     }
     fn post_background_mouse_up(&self, handle: BackgroundHoldHandle) -> Result<(), InputError> {
-        self.inner.post_background_mouse_up(handle)
+        let res = self.inner.post_background_mouse_up(handle);
+        if res.is_ok() || matches!(res, Err(InputError::TargetNotFound)) {
+            let mut g = self.held_mouse_bg.lock().unwrap_or_else(|p| p.into_inner());
+            g.retain(|h| !(h.hwnd == handle.hwnd && h.button == handle.button));
+        }
+        res
     }
     fn post_background_key_down(
         &self,
@@ -2581,8 +2835,10 @@ impl<'a> InputInjector for TrackingInjector<'a> {
         let res = self
             .inner
             .post_background_key_up(target_root_hwnd, vk, extended);
-        let mut g = self.held_bg.lock().unwrap_or_else(|p| p.into_inner());
-        g.retain(|(h, k, _)| !(*h == target_root_hwnd && *k == vk));
+        if res.is_ok() || matches!(res, Err(InputError::TargetNotFound)) {
+            let mut g = self.held_bg.lock().unwrap_or_else(|p| p.into_inner());
+            g.retain(|(h, k, _)| !(*h == target_root_hwnd && *k == vk));
+        }
         res
     }
 }

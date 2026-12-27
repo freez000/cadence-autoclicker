@@ -27,7 +27,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.4.6",
+    version: "0.5.0",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -35,11 +35,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.4.6")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.5.0")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
+describe("Cadence v0.5.0 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -229,7 +229,7 @@ describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
     ]);
     const startSessionSpy = vi
       .spyOn(bridge, "startMacroRecordingSession")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(createDefaultTelemetry());
     await renderMainReady();
 
     // Verify colored Pin (amber) & HUD (blue) classes on titlebar buttons
@@ -238,8 +238,8 @@ describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
 
-    // Open Record sub-menu popover
-    fireEvent.click(screen.getByRole("button", { name: "Record" }));
+    // Open Record sub-menu popover via split chevron button
+    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
     const dialog = await screen.findByRole("dialog", { name: "Record" });
     expect(dialog).toBeInTheDocument();
 
@@ -250,13 +250,17 @@ describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
     fireEvent.click(screen.getByRole("button", { name: "3s" }));
     fireEvent.click(screen.getByRole("button", { name: "Start capture" }));
 
-    expect(startSessionSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        mode: "window",
-        target_hwnd: 7001,
-        target_label: "mygame.exe",
-        countdown_secs: 3,
-      })
+    await waitFor(() =>
+      expect(startSessionSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: "window",
+          target_hwnd: 7001,
+          target_label: "mygame.exe",
+          countdown_secs: 3,
+          active_macro_id: "macro-1",
+          block_name_prefix: "Recording",
+        })
+      )
     );
 
     // Chain 2 keys and reorder via pointer drag-and-drop
@@ -302,6 +306,32 @@ describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
     const reordered = document.querySelectorAll(".macro-row");
     expect(reordered[0]).toHaveTextContent("B");
     expect(reordered[1]).toHaveTextContent("A");
+
+    // Drag step B directly into a newly created empty block
+    fireEvent.click(screen.getByRole("button", { name: "+ Block" }));
+    const withBlock = document.querySelectorAll(".macro-row");
+    expect(withBlock).toHaveLength(3);
+    vi.spyOn(withBlock[0], "getBoundingClientRect").mockReturnValue({
+      top: 100, bottom: 132, left: 0, right: 400, width: 400, height: 32, x: 0, y: 100, toJSON: () => {},
+    });
+    vi.spyOn(withBlock[1], "getBoundingClientRect").mockReturnValue({
+      top: 132, bottom: 164, left: 0, right: 400, width: 400, height: 32, x: 0, y: 132, toJSON: () => {},
+    });
+    vi.spyOn(withBlock[2], "getBoundingClientRect").mockReturnValue({
+      top: 164, bottom: 196, left: 0, right: 400, width: 400, height: 32, x: 0, y: 164, toJSON: () => {},
+    });
+    const dragB = screen.getByLabelText("Drag step 1");
+    act(() => {
+      dragB.dispatchEvent(new MouseEvent("pointerdown", { clientY: 116, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("pointermove", { clientY: 180, bubbles: true }));
+      window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    });
+    // Now row 01 is A, row 02 is Block 1 (expanded) containing 02.1 = B
+    const nestedRows = document.querySelectorAll(".macro-row");
+    expect(nestedRows).toHaveLength(3);
+    expect(nestedRows[0]).toHaveTextContent("A");
+    expect(nestedRows[1]).toHaveTextContent("Block 1");
+    expect(nestedRows[2]).toHaveTextContent("B");
   });
 
   it("renders VS Code syntax-highlighted JSON editor, localized names, MousePath, and live step highlight", async () => {
@@ -328,11 +358,11 @@ describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
     vi.spyOn(bridge, "getState").mockResolvedValue({
       store: baseStore,
       telemetry: { ...createDefaultTelemetry(), macro_running: true, macro_step_index: null },
-      version: "0.4.3",
+      version: "0.5.0",
     });
     vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
     const { container } = render(<App />);
-    await waitFor(() => expect(screen.getByText("v0.4.3")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("v0.5.0")).toBeInTheDocument());
 
     // Verify MousePath block renders compactly
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
@@ -665,7 +695,7 @@ describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.4.6",
+      version: "0.5.0",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();
@@ -806,7 +836,7 @@ describe("Cadence v0.4.6 Complete Interactive Coverage", () => {
       resolveState?.({
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.4.6",
+        version: "0.5.0",
       });
       await Promise.resolve();
     });

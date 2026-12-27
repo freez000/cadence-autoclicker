@@ -1,6 +1,6 @@
 use crate::models::{
     ClickKind, FixedClickMode, GuardStatus, KeyPressMode, KeyboardConfig, MacroReplayTarget,
-    MacroStep, MouseButtonKind, MouseConfig, PositionMode, TargetWindowConfig,
+    MacroStep, MouseButtonKind, MouseConfig, PositionMode, TargetWindowConfig, MAX_GROUP_DEPTH,
 };
 
 use super::safety::{OwnAppContext, SafetyPolicy};
@@ -213,8 +213,35 @@ pub fn execute_macro_step_with_stop(
     own: &OwnAppContext,
     injector: &dyn InputInjector,
     inspector: &dyn WindowInspector,
+    sleep_ms: impl FnMut(u64),
+    should_stop: impl FnMut() -> bool,
+) -> TickOutcome {
+    execute_macro_step_with_pulse(
+        step,
+        speed_multiplier,
+        ctx,
+        target,
+        own,
+        injector,
+        inspector,
+        sleep_ms,
+        should_stop,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_macro_step_with_pulse(
+    step: &MacroStep,
+    speed_multiplier: f64,
+    ctx: MacroExecContext,
+    target: &TargetWindowConfig,
+    own: &OwnAppContext,
+    injector: &dyn InputInjector,
+    inspector: &dyn WindowInspector,
     mut sleep_ms: impl FnMut(u64),
     mut should_stop: impl FnMut() -> bool,
+    mut on_pulse: impl FnMut(&MacroStep),
 ) -> TickOutcome {
     execute_macro_step_inner(
         step,
@@ -226,6 +253,7 @@ pub fn execute_macro_step_with_stop(
         inspector,
         &mut sleep_ms,
         &mut should_stop,
+        &mut on_pulse,
         0,
     )
 }
@@ -241,6 +269,7 @@ fn execute_macro_step_inner(
     inspector: &dyn WindowInspector,
     sleep_ms: &mut impl FnMut(u64),
     should_stop: &mut impl FnMut() -> bool,
+    on_pulse: &mut impl FnMut(&MacroStep),
     depth: usize,
 ) -> TickOutcome {
     if !step.is_enabled() {
@@ -254,13 +283,16 @@ fn execute_macro_step_inner(
     };
 
     let scale = |ms: u64| -> u64 { ((ms as f64) / speed).round().max(1.0) as u64 };
-    let is_bg = ctx.replay_target == MacroReplayTarget::BackgroundWindow;
-    let bg_hwnd = if is_bg {
+    let wants_bg = ctx.replay_target == MacroReplayTarget::BackgroundWindow;
+    let bg_hwnd = if wants_bg {
         ctx.captured_hwnd
             .or(if target.enabled { target.hwnd } else { None })
     } else {
         None
     };
+    // If BackgroundWindow mode has no target window ("All windows" and no captured HWND),
+    // fall back cleanly to Direct input so Play still executes instead of spinning forever.
+    let is_bg = wants_bg && bg_hwnd.is_some();
 
     let outcome = match step {
         MacroStep::Delay { ms, .. } => {
@@ -345,22 +377,33 @@ fn execute_macro_step_inner(
                 ) {
                     return TickOutcome::GuardBlocked(reason);
                 }
-                let reps = (*repeat).clamp(1, 999);
+                let reps = if *click_kind == ClickKind::Hold {
+                    1
+                } else {
+                    (*repeat).clamp(1, 999)
+                };
                 let mut last = Ok(());
                 for r in 0..reps {
                     if should_stop() {
                         break;
                     }
-                    last = injector.post_background_mouse_click(
-                        bg_hwnd,
-                        px,
-                        py,
-                        *button,
-                        *click_kind == ClickKind::Double,
-                    );
+                    last = if *click_kind == ClickKind::Hold {
+                        injector
+                            .post_background_mouse_down(bg_hwnd, px, py, *button)
+                            .map(|_| ())
+                    } else {
+                        injector.post_background_mouse_click(
+                            bg_hwnd,
+                            px,
+                            py,
+                            *button,
+                            *click_kind == ClickKind::Double,
+                        )
+                    };
                     if last.is_err() {
                         break;
                     }
+                    on_pulse(step);
                     if r + 1 < reps && !should_stop() {
                         sleep_ms(scale(35));
                     }
@@ -394,7 +437,11 @@ fn execute_macro_step_inner(
                         return map_input_err(e);
                     }
                 }
-                let reps = (*repeat).clamp(1, 999);
+                let reps = if *click_kind == ClickKind::Hold {
+                    1
+                } else {
+                    (*repeat).clamp(1, 999)
+                };
                 let mut last = Ok(());
                 for r in 0..reps {
                     if should_stop() {
@@ -404,6 +451,7 @@ fn execute_macro_step_inner(
                     if last.is_err() {
                         break;
                     }
+                    on_pulse(step);
                     if r + 1 < reps && !should_stop() {
                         sleep_ms(scale(35));
                     }
@@ -424,11 +472,18 @@ fn execute_macro_step_inner(
             repeat,
             ..
         } => {
+            let ext = *extended || is_extended_vk(*vk);
+            let effective_dwell = scale(*dwell_ms).max((*dwell_ms).min(12));
             if is_bg {
                 let Some(hwnd) = bg_hwnd else {
                     return TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost);
                 };
                 let dest = inspector.window_info(hwnd);
+                if let Some(ref d) = dest {
+                    if d.is_minimized {
+                        return TickOutcome::GuardBlocked(GuardStatus::TargetWindowMinimized);
+                    }
+                }
                 if let Err(reason) = SafetyPolicy::check_background_mouse_action(
                     dest.as_ref(),
                     &TargetWindowConfig::default(),
@@ -467,12 +522,13 @@ fn execute_macro_step_inner(
                     if should_stop() {
                         break;
                     }
-                    if let Err(e) = injector.post_background_key_down(hwnd, *vk, *extended) {
+                    if let Err(e) = injector.post_background_key_down(hwnd, *vk, ext) {
                         res = Err(e);
                         break;
                     }
-                    sleep_ms(scale(*dwell_ms));
-                    if let Err(e) = injector.post_background_key_up(hwnd, *vk, *extended) {
+                    on_pulse(step);
+                    sleep_ms(effective_dwell);
+                    if let Err(e) = injector.post_background_key_up(hwnd, *vk, ext) {
                         res = Err(e);
                         break;
                     }
@@ -524,12 +580,13 @@ fn execute_macro_step_inner(
                     if should_stop() {
                         break;
                     }
-                    if let Err(e) = injector.send_key_down(*vk, *extended) {
+                    if let Err(e) = injector.send_key_down(*vk, ext) {
                         res = Err(e);
                         break;
                     }
-                    sleep_ms(scale(*dwell_ms));
-                    if let Err(e) = injector.send_key_up(*vk, *extended) {
+                    on_pulse(step);
+                    sleep_ms(effective_dwell);
+                    if let Err(e) = injector.send_key_up(*vk, ext) {
                         res = Err(e);
                         break;
                     }
@@ -548,11 +605,17 @@ fn execute_macro_step_inner(
             }
         }
         MacroStep::KeyDown { vk, extended, .. } => {
+            let ext = *extended || is_extended_vk(*vk);
             if is_bg {
                 let Some(hwnd) = bg_hwnd else {
                     return TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost);
                 };
                 let dest = inspector.window_info(hwnd);
+                if let Some(ref d) = dest {
+                    if d.is_minimized {
+                        return TickOutcome::GuardBlocked(GuardStatus::TargetWindowMinimized);
+                    }
+                }
                 if let Err(reason) = SafetyPolicy::check_background_mouse_action(
                     dest.as_ref(),
                     &TargetWindowConfig::default(),
@@ -560,8 +623,11 @@ fn execute_macro_step_inner(
                 ) {
                     return TickOutcome::GuardBlocked(reason);
                 }
-                match injector.post_background_key_down(hwnd, *vk, *extended) {
-                    Ok(()) => TickOutcome::Executed,
+                match injector.post_background_key_down(hwnd, *vk, ext) {
+                    Ok(()) => {
+                        on_pulse(step);
+                        TickOutcome::Executed
+                    }
                     Err(e) => map_input_err(e),
                 }
             } else {
@@ -569,18 +635,27 @@ fn execute_macro_step_inner(
                 if let Err(reason) = SafetyPolicy::check_keyboard_action(fg.as_ref(), target, own) {
                     return TickOutcome::GuardBlocked(reason);
                 }
-                match injector.send_key_down(*vk, *extended) {
-                    Ok(()) => TickOutcome::Executed,
+                match injector.send_key_down(*vk, ext) {
+                    Ok(()) => {
+                        on_pulse(step);
+                        TickOutcome::Executed
+                    }
                     Err(e) => map_input_err(e),
                 }
             }
         }
         MacroStep::KeyUp { vk, extended, .. } => {
+            let ext = *extended || is_extended_vk(*vk);
             if is_bg {
                 let Some(hwnd) = bg_hwnd else {
                     return TickOutcome::GuardBlocked(GuardStatus::TargetWindowLost);
                 };
                 let dest = inspector.window_info(hwnd);
+                if let Some(ref d) = dest {
+                    if d.is_minimized {
+                        return TickOutcome::GuardBlocked(GuardStatus::TargetWindowMinimized);
+                    }
+                }
                 if let Err(reason) = SafetyPolicy::check_background_mouse_action(
                     dest.as_ref(),
                     &TargetWindowConfig::default(),
@@ -588,12 +663,12 @@ fn execute_macro_step_inner(
                 ) {
                     return TickOutcome::GuardBlocked(reason);
                 }
-                match injector.post_background_key_up(hwnd, *vk, *extended) {
+                match injector.post_background_key_up(hwnd, *vk, ext) {
                     Ok(()) => TickOutcome::Executed,
                     Err(e) => map_input_err(e),
                 }
             } else {
-                match injector.send_key_up(*vk, *extended) {
+                match injector.send_key_up(*vk, ext) {
                     Ok(()) => TickOutcome::Executed,
                     Err(e) => map_input_err(e),
                 }
@@ -602,42 +677,44 @@ fn execute_macro_step_inner(
         MacroStep::Group {
             steps, repeat, ..
         } => {
-            if depth >= 2 {
-                return TickOutcome::Executed;
-            }
-            let reps = (*repeat).clamp(1, 999);
-            for r in 0..reps {
-                if should_stop() {
-                    return TickOutcome::Executed;
-                }
-                for child in steps {
+            if depth >= MAX_GROUP_DEPTH {
+                TickOutcome::Executed
+            } else {
+                let reps = (*repeat).clamp(1, 999);
+                for r in 0..reps {
                     if should_stop() {
                         return TickOutcome::Executed;
                     }
-                    if !child.is_enabled() {
-                        continue;
+                    for child in steps {
+                        if should_stop() {
+                            return TickOutcome::Executed;
+                        }
+                        if !child.is_enabled() {
+                            continue;
+                        }
+                        let child_out = execute_macro_step_inner(
+                            child,
+                            speed_multiplier,
+                            ctx,
+                            target,
+                            own,
+                            injector,
+                            inspector,
+                            sleep_ms,
+                            should_stop,
+                            on_pulse,
+                            depth + 1,
+                        );
+                        if child_out != TickOutcome::Executed {
+                            return child_out;
+                        }
                     }
-                    let child_out = execute_macro_step_inner(
-                        child,
-                        speed_multiplier,
-                        ctx,
-                        target,
-                        own,
-                        injector,
-                        inspector,
-                        sleep_ms,
-                        should_stop,
-                        depth + 1,
-                    );
-                    if child_out != TickOutcome::Executed {
-                        return child_out;
+                    if r + 1 < reps && !should_stop() {
+                        sleep_ms(scale(35));
                     }
                 }
-                if r + 1 < reps && !should_stop() {
-                    sleep_ms(scale(35));
-                }
+                TickOutcome::Executed
             }
-            TickOutcome::Executed
         }
     };
 
@@ -1428,5 +1505,78 @@ mod tests {
             TickOutcome::Executed
         );
         assert_eq!(*inj.events.lock().unwrap(), vec!["kdown:69", "kup:69"]);
+    }
+
+    #[test]
+    fn bg_mode_without_target_falls_back_to_direct_and_preserves_nested_groups() {
+        let own = OwnAppContext {
+            own_pid: 999,
+            own_hwnds: vec![10],
+            own_window_map: std::collections::HashMap::new(),
+        };
+        let game = WindowInfo {
+            root_hwnd: 200,
+            root_pid: 222,
+            title: "Game".to_string(),
+            process_name: "game.exe".to_string(),
+            is_minimized: false,
+        };
+        let insp = MockInspector {
+            fg: Some(game.clone()),
+            at_point: Some(game),
+        };
+        let inj = MockInjector::default();
+        let nested = MacroStep::Group {
+            id: "outer".to_string(),
+            name: "Outer".to_string(),
+            steps: vec![MacroStep::Group {
+                id: "inner".to_string(),
+                name: "Inner".to_string(),
+                steps: vec![MacroStep::KeyTap {
+                    id: "k1".to_string(),
+                    vk: 0x26, // VK_UP (extended)
+                    label: "UP".to_string(),
+                    dwell_ms: 15,
+                    extended: false, // should auto-derive extended
+                    ctrl: false,
+                    alt: false,
+                    shift: false,
+                    repeat: 1,
+                    delay_after_ms: 0,
+                    enabled: true,
+                }],
+                repeat: 2,
+                delay_after_ms: 0,
+                enabled: true,
+            }],
+            repeat: 1,
+            delay_after_ms: 0,
+            enabled: true,
+        };
+        let mut pulses = 0usize;
+        let mut sleeps = Vec::new();
+        let out = execute_macro_step_with_pulse(
+            &nested,
+            10.0, // high speed should still keep dwell floor >= 12ms
+            MacroExecContext {
+                replay_target: MacroReplayTarget::BackgroundWindow,
+                captured_hwnd: None,
+            },
+            &TargetWindowConfig::default(),
+            &own,
+            &inj,
+            &insp,
+            |ms| sleeps.push(ms),
+            || false,
+            |_| pulses += 1,
+        );
+        assert_eq!(out, TickOutcome::Executed);
+        assert_eq!(pulses, 2);
+        // [dwell1 >= 12, inter-repeat gap 35/10=4, dwell2 >= 12]
+        assert_eq!(sleeps, vec![12, 4, 12]);
+        assert_eq!(
+            *inj.events.lock().unwrap(),
+            vec!["kdown:38", "kup:38", "kdown:38", "kup:38"]
+        );
     }
 }

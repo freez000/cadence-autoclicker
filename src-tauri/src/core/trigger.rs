@@ -353,6 +353,13 @@ impl TriggerStateMachine {
                     return TriggerAction::None;
                 }
 
+                // Allow mouse-bound macro_record_hotkey to start recording (matching StopRecording).
+                if let Some(ref rec) = bindings.macro_record_hotkey {
+                    if rec.is_mouse && rec.vk == *button_vk {
+                        return TriggerAction::StartRecording;
+                    }
+                }
+
                 self.check_module_down(
                     ModuleKind::Mouse,
                     bindings.mouse_hotkey.as_ref(),
@@ -896,6 +903,36 @@ mod tests {
             CaptureRequest::Hotkey {
                 slot: "macro_step:s1".to_string(),
             }
+        );
+    }
+
+    #[test]
+    fn mouse_bound_record_hotkey_starts_recording() {
+        let mut sm = TriggerStateMachine::default();
+        let bindings = TriggerBindings {
+            macro_record_hotkey: Some(HotkeyBinding {
+                vk: 0x05,
+                label: "M4".to_string(),
+                ctrl: false,
+                alt: false,
+                shift: false,
+                is_mouse: true,
+            }),
+            ..Default::default()
+        };
+        let idle = ModuleRunningFlags::default();
+        assert_eq!(
+            sm.process_event(
+                &RawInputEvent::MouseDown {
+                    button_vk: 0x05,
+                    x: 100,
+                    y: 100,
+                },
+                &bindings,
+                &idle,
+                false
+            ),
+            TriggerAction::StartRecording
         );
     }
 }

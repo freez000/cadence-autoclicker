@@ -4,6 +4,19 @@ All notable changes to Cadence are documented in this file.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- Tree-aware nested Macro blocks (up to depth 4) with recursive drag-and-drop: reorder steps and blocks at any depth, drag steps or blocks into blocks (with auto-expand on hover and cycle/depth guards), drag children out of blocks, inline block rename (double-click), `+ Block`, inline `+` inside blocks, and `Expand all` / `Collapse all`.
+- Split Record button: click `Record` to start/stop immediately with saved settings, or click the chevron for the options popover. Recording now always appends a numbered block (`Recording 1`, `Recording 2` / `Enregistrement 1`, `Enregistrement 2`) inside the active sequence without overwriting or creating a new sequence.
+- Amber `Paused (Focus)` indicator on the Play button when Direct playback is waiting for target window focus due to the anti-self-click guard.
+- Full localization of remaining macro UI labels (EN/FR) and recursive key/point capture for steps inside blocks.
+
+### Fixed
+- Macro capture: deduplicated OS auto-repeat `KeyDown`, merged `KeyTap` across rollover typing and interleaved mouse jitter, upgraded chord compaction for multi-modifier combos (`Ctrl+Shift+S`), folded live `MouseMove` events into `MousePath` with a 4px distance filter, allowed mouse-bound record hotkeys to start recording, fixed stop-key / panic-key filtering, fell back cleanly to Live capture when a saved Window target is invalid, returned explicit errors if the global hook is unavailable, and fixed the countdown cancellation race.
+- Macro playback: preserved nested `Group` blocks in `sanitize()` / `.cadseq` / `.cadprof` (stopping silent flattening and metadata loss), fell back cleanly to Direct dispatch when `BackgroundWindow` mode has no target window, auto-derived `KEYEVENTF_EXTENDEDKEY` for Arrow/Delete/Home/End/Page keys, kept a 12ms dwell floor at high speeds, added `is_minimized` checks for background keys, handled `ClickKind::Hold` in background mode, added `Drop` + mouse-button tracking to `TrackingInjector`, released held inputs on guard pauses, eliminated 100% CPU spinning on empty/all-muted `Loop` macros, emitted 3D preview pulses inside `Group` blocks, used the lightweight window inspector when unlocked, and cleared `macro_step_index` after joining the worker.
+- Macro UI: preserved empty blocks on child deletion, regenerated step IDs on `duplicateMacro`, respected `repeat > 1` on `Decompose block`, updated `delay_after_ms` on group headers during `Apply all`, refreshed the window list when switching replay target to `Window`, added `Escape` cancel on block name input, and flushed pending store saves before starting recording.
+
 ## [0.4.6] - 2026-12-26
 
 ### Changed

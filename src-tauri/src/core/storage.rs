@@ -291,6 +291,11 @@ impl ProfileStorage {
         profile.id = new_id;
         strip_ephemeral_hwnds_profile(&mut profile);
         profile.sanitize();
+        let mut seen = HashSet::new();
+        let mut counter = 0u64;
+        for m in &mut profile.macro_config.macros {
+            ensure_unique_step_ids(&mut m.steps, &mut seen, &mut counter);
+        }
         let active_id = profile.id.clone();
         store.profiles.push(profile);
         store.active_profile_id = active_id;

@@ -13,6 +13,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   CircleDot,
   Clock,
   Copy,
@@ -34,6 +36,21 @@ import {
 } from "lucide-react";
 
 import type { I18nStrings } from "../lib/i18n";
+import {
+  MAX_BLOCK_DEPTH,
+  type DropTarget,
+  applyGapInTree,
+  canDropStep,
+  collectGroupIds,
+  deleteStepInTree,
+  findStepById,
+  findStepLocation,
+  getSubtreeHeight,
+  insertStepInTree,
+  moveStepInTree,
+  nextRecordingBlockName,
+  updateStepInTree,
+} from "../lib/macroTree";
 import { domEventToLayoutVk, isExtendedVk } from "../lib/vkMap";
 import type {
   ClickKind,
@@ -62,7 +79,9 @@ interface MacroTabProps {
   onChange: (next: MacroProfileConfig) => void;
   onChangeDebounced?: (next: MacroProfileConfig) => void;
   onTogglePlay: () => void;
-  onStartRecordSession: (options: MacroRecordSessionOptions) => void;
+  onStartRecordSession: (
+    options: MacroRecordSessionOptions
+  ) => Promise<TelemetrySnapshot | void> | void;
   onStopRecord: () => void;
   onStartCapturePlayHotkey: () => void;
   onStartCaptureRecordHotkey: () => void;
@@ -206,20 +225,22 @@ function computeStepDurationMs(s: MacroStep): number {
   return body + s.delay_after_ms;
 }
 
-interface MacroRowProps {
+interface MacroNodeRowProps {
   step: MacroStep;
   idx: number;
-  isSelected: boolean;
-  isExecuting: boolean;
-  isDragging: boolean;
-  isExpanded: boolean;
-  isEditingDelay: boolean;
-  visibleChildrenCount: number;
+  parentId: string | null;
+  depth: number;
+  indexPath: string;
+  selectedStepId: string | null;
+  executingTopIdx: number | null;
+  macroRunning: boolean;
+  dragActiveId: string | null;
+  editingDelayStepId: string | null;
+  renamingBlockId: string | null;
   expandedIds: Set<string>;
+  visibleChildrenMap: ReadonlyMap<string, number>;
   visiblePointsMap: ReadonlyMap<string, number>;
   strings: I18nStrings;
-  registerWrapRef: (stepId: string, el: HTMLDivElement | null) => void;
-  registerRowElRef: (stepId: string, el: HTMLDivElement | null) => void;
   onSelect: (stepId: string) => void;
   onToggleMute: (stepId: string) => void;
   onBeginDrag: (stepId: string, e: React.PointerEvent) => void;
@@ -228,31 +249,35 @@ interface MacroRowProps {
   onStartEditDelay: (stepId: string) => void;
   onEndEditDelay: () => void;
   onChangeDelay: (stepId: string, ms: number) => void;
-  onDecompose: (idx: number) => void;
-  onMove: (idx: number, delta: number) => void;
-  onDuplicate: (idx: number) => void;
+  onStartRenameBlock: (blockId: string) => void;
+  onCommitRenameBlock: (blockId: string, nextName: string) => void;
+  onCancelRenameBlock: () => void;
+  onAddInsideBlock: (blockId: string) => void;
+  onDecompose: (stepId: string) => void;
+  onMove: (stepId: string, delta: number) => void;
+  onDuplicate: (stepId: string) => void;
   onDelete: (stepId: string) => void;
-  onUpdateGroupChildMute: (groupId: string, childIdx: number) => void;
-  onDeleteGroupChild: (groupId: string, childIdx: number) => void;
-  onDeletePathPoint: (ownerStepId: string, groupChildIdx: number | null, pointIdx: number) => void;
+  onDeletePathPoint: (ownerStepId: string, pointIdx: number) => void;
   onShowMoreChildren: (groupId: string) => void;
   onShowMorePoints: (pathId: string) => void;
 }
 
-const MacroRow = memo(function MacroRow({
+const MacroNodeRow = memo(function MacroNodeRow({
   step,
   idx,
-  isSelected,
-  isExecuting,
-  isDragging,
-  isExpanded,
-  isEditingDelay,
-  visibleChildrenCount,
+  parentId,
+  depth,
+  indexPath,
+  selectedStepId,
+  executingTopIdx,
+  macroRunning,
+  dragActiveId,
+  editingDelayStepId,
+  renamingBlockId,
   expandedIds,
+  visibleChildrenMap,
   visiblePointsMap,
   strings,
-  registerWrapRef,
-  registerRowElRef,
   onSelect,
   onToggleMute,
   onBeginDrag,
@@ -261,42 +286,60 @@ const MacroRow = memo(function MacroRow({
   onStartEditDelay,
   onEndEditDelay,
   onChangeDelay,
+  onStartRenameBlock,
+  onCommitRenameBlock,
+  onCancelRenameBlock,
+  onAddInsideBlock,
   onDecompose,
   onMove,
   onDuplicate,
   onDelete,
-  onUpdateGroupChildMute,
-  onDeleteGroupChild,
   onDeletePathPoint,
   onShowMoreChildren,
   onShowMorePoints,
-}: MacroRowProps) {
+}: MacroNodeRowProps) {
   const info = useMemo(() => stepSummary(step, strings), [step, strings]);
   const rep = getRepeat(step);
   const hasRepeat =
     step.type === "key_tap" || step.type === "mouse_click" || step.type === "group";
   const afterMs = getDelayAfter(step);
   const isExpandable = step.type === "group" || step.type === "mouse_path";
+  const isExpanded = isExpandable && expandedIds.has(step.id);
+  const isSelected = selectedStepId === step.id;
+  const isExecuting = depth === 0 && macroRunning && executingTopIdx === idx;
+  const isDragging = dragActiveId === step.id;
+  const isEditingDelay = editingDelayStepId === step.id;
+  const isRenamingThis = step.type === "group" && renamingBlockId === step.id;
+  const visibleChildrenCount = visibleChildrenMap.get(step.id) ?? MAX_INLINE_GROUP_CHILDREN;
 
-  const bindWrapRef = useCallback(
-    (el: HTMLDivElement | null) => registerWrapRef(step.id, el),
-    [registerWrapRef, step.id]
-  );
-  const bindRowRef = useCallback(
-    (el: HTMLDivElement | null) => registerRowElRef(step.id, el),
-    [registerRowElRef, step.id]
-  );
+  const [inlineName, setInlineName] = useState(step.type === "group" ? step.name : "");
+  useEffect(() => {
+    if (isRenamingThis && step.type === "group") {
+      setInlineName(step.name);
+    }
+  }, [isRenamingThis, step]);
+
+  const dragAriaLabel = depth === 0 ? `Drag step ${idx + 1}` : `Drag step ${indexPath}`;
+  const isTopLevel = depth === 0;
+  const indentPx = depth > 0 ? Math.min(depth, MAX_BLOCK_DEPTH) * 20 : 0;
 
   return (
-    <div ref={bindWrapRef} className="macro-row-wrap">
+    <div className="macro-row-wrap">
       <div
-        ref={bindRowRef}
         className="macro-row"
+        data-node-id={step.id}
+        data-parent-id={parentId ?? ""}
+        data-node-index={idx}
+        data-depth={depth}
+        data-is-group={step.type === "group"}
+        data-is-expanded={isExpanded}
+        data-child-count={step.type === "group" ? step.steps.length : 0}
         data-selected={isSelected}
         data-executing={isExecuting}
         data-muted={!step.enabled}
         data-dragging={isDragging}
         data-block={step.type === "group"}
+        style={indentPx > 0 ? { paddingLeft: 10 + indentPx } : undefined}
         onClick={() => onSelect(step.id)}
       >
         <span
@@ -318,13 +361,13 @@ const MacroRow = memo(function MacroRow({
         <span
           className="tabular macro-drag-handle"
           data-drag-handle="true"
-          aria-label={`Drag step ${idx + 1}`}
+          aria-label={dragAriaLabel}
           style={{ fontSize: 10, opacity: 0.65, justifyContent: "center" }}
           onPointerDown={(e) => onBeginDrag(step.id, e)}
           onClick={(e) => e.stopPropagation()}
         >
           <GripVertical size={11} strokeWidth={1.75} />
-          {String(idx + 1).padStart(2, "0")}
+          {indexPath}
         </span>
         <span style={{ display: "inline-flex", justifyContent: "center" }}>
           {info.kind === "group" ? (
@@ -364,17 +407,46 @@ const MacroRow = memo(function MacroRow({
               )}
             </button>
           )}
-          <span
-            style={{
-              fontWeight: step.type === "group" ? 600 : 500,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {info.title}
-          </span>
-          {info.sub && (
+          {isRenamingThis ? (
+            <input
+              type="text"
+              autoFocus
+              className="input"
+              style={{ height: 21, width: 130, fontSize: 11 }}
+              aria-label={strings.blockName}
+              value={inlineName}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setInlineName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  onCommitRenameBlock(step.id, inlineName);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  onCancelRenameBlock();
+                }
+              }}
+              onBlur={() => onCommitRenameBlock(step.id, inlineName)}
+            />
+          ) : (
+            <span
+              style={{
+                fontWeight: step.type === "group" ? 600 : 500,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              onDoubleClick={(e) => {
+                if (step.type === "group") {
+                  e.stopPropagation();
+                  onStartRenameBlock(step.id);
+                }
+              }}
+            >
+              {info.title}
+            </span>
+          )}
+          {info.sub && !isRenamingThis && (
             <span className="telemetry-sub" style={{ fontSize: 10, flexShrink: 0 }}>
               {info.sub}
             </span>
@@ -390,18 +462,29 @@ const MacroRow = memo(function MacroRow({
               <button
                 type="button"
                 className="macro-rep-btn"
-                aria-label={`Decrease repeat step ${idx + 1}`}
+                aria-label={
+                  isTopLevel
+                    ? `Decrease repeat step ${idx + 1}`
+                    : `Decrease repeat step ${indexPath}`
+                }
                 onClick={() => onAdjustRepeat(step.id, -1)}
               >
                 <Minus size={9} strokeWidth={2} />
               </button>
-              <span className="tabular" data-testid={`step-repeat-${idx}`}>
+              <span
+                className="tabular"
+                data-testid={isTopLevel ? `step-repeat-${idx}` : `step-repeat-${indexPath}`}
+              >
                 x{rep}
               </span>
               <button
                 type="button"
                 className="macro-rep-btn"
-                aria-label={`Increase repeat step ${idx + 1}`}
+                aria-label={
+                  isTopLevel
+                    ? `Increase repeat step ${idx + 1}`
+                    : `Increase repeat step ${indexPath}`
+                }
                 onClick={() => onAdjustRepeat(step.id, 1)}
               >
                 <Plus size={9} strokeWidth={2} />
@@ -425,7 +508,9 @@ const MacroRow = memo(function MacroRow({
                 inputMode="numeric"
                 autoFocus
                 className="macro-gap-input"
-                aria-label={`Delay after step ${idx + 1}`}
+                aria-label={
+                  isTopLevel ? `Delay after step ${idx + 1}` : `Delay after step ${indexPath}`
+                }
                 value={String(afterMs)}
                 onChange={(e) => {
                   const n = parseNumericText(e.target.value, 600_000);
@@ -443,7 +528,9 @@ const MacroRow = memo(function MacroRow({
               <button
                 type="button"
                 className="macro-gap-btn"
-                aria-label={`Delay after step ${idx + 1}`}
+                aria-label={
+                  isTopLevel ? `Delay after step ${idx + 1}` : `Delay after step ${indexPath}`
+                }
                 onClick={() => onStartEditDelay(step.id)}
               >
                 {afterMs}
@@ -461,12 +548,24 @@ const MacroRow = memo(function MacroRow({
           style={{ justifyContent: "flex-end", gap: 1 }}
           onClick={(e) => e.stopPropagation()}
         >
+          {step.type === "group" && depth < MAX_BLOCK_DEPTH && (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ width: 20, height: 20 }}
+              onClick={() => onAddInsideBlock(step.id)}
+              aria-label={strings.addInsideBlock}
+              title={strings.addInsideBlock}
+            >
+              <Plus size={11} strokeWidth={1.75} />
+            </button>
+          )}
           {isExpandable && (
             <button
               type="button"
               className="icon-btn"
-              style={{ width: 22, height: 22 }}
-              onClick={() => onDecompose(idx)}
+              style={{ width: 20, height: 20 }}
+              onClick={() => onDecompose(step.id)}
               aria-label={strings.unpackBlock}
               title={strings.unpackBlock}
             >
@@ -476,8 +575,8 @@ const MacroRow = memo(function MacroRow({
           <button
             type="button"
             className="icon-btn"
-            style={{ width: 22, height: 22 }}
-            onClick={() => onMove(idx, -1)}
+            style={{ width: 20, height: 20 }}
+            onClick={() => onMove(step.id, -1)}
             aria-label="Move up"
           >
             <ArrowUp size={11} strokeWidth={1.75} />
@@ -485,8 +584,8 @@ const MacroRow = memo(function MacroRow({
           <button
             type="button"
             className="icon-btn"
-            style={{ width: 22, height: 22 }}
-            onClick={() => onMove(idx, 1)}
+            style={{ width: 20, height: 20 }}
+            onClick={() => onMove(step.id, 1)}
             aria-label="Move down"
           >
             <ArrowDown size={11} strokeWidth={1.75} />
@@ -494,16 +593,16 @@ const MacroRow = memo(function MacroRow({
           <button
             type="button"
             className="icon-btn"
-            style={{ width: 22, height: 22 }}
-            onClick={() => onDuplicate(idx)}
-            aria-label={strings.duplicate}
+            style={{ width: 20, height: 20 }}
+            onClick={() => onDuplicate(step.id)}
+            aria-label={strings.duplicateStep}
           >
             <Copy size={11} strokeWidth={1.75} />
           </button>
           <button
             type="button"
             className="icon-btn icon-btn--danger"
-            style={{ width: 22, height: 22 }}
+            style={{ width: 20, height: 20 }}
             onClick={() => onDelete(step.id)}
             aria-label={strings.delete}
           >
@@ -513,126 +612,70 @@ const MacroRow = memo(function MacroRow({
       </div>
 
       {isExpanded && step.type === "group" && (
-        <div className="macro-block-drawer">
-          {step.steps.slice(0, visibleChildrenCount).map((child, ci) => {
-            const ciInfo = stepSummary(child, strings);
-            const childIsPath = child.type === "mouse_path";
-            const childExpanded = childIsPath && expandedIds.has(child.id);
-            const childPtsLimit = visiblePointsMap.get(child.id) ?? MAX_INLINE_PATH_POINTS;
-            const visiblePts = childIsPath ? child.points.slice(0, childPtsLimit) : [];
-            return (
-              <div key={child.id}>
-                <div className="macro-child-row" data-muted={!child.enabled}>
-                  <button
-                    type="button"
-                    className="macro-mute-btn"
-                    data-enabled={child.enabled}
-                    aria-label={child.enabled ? "Disable step" : "Enable step"}
-                    aria-pressed={child.enabled}
-                    onClick={() => onUpdateGroupChildMute(step.id, ci)}
-                  >
-                    {child.enabled ? <Check size={9} strokeWidth={2.5} /> : null}
-                  </button>
-                  <span className="tabular telemetry-sub" style={{ fontSize: 10 }}>
-                    {String(idx + 1).padStart(2, "0")}.{ci + 1}
-                  </span>
-                  <span style={{ display: "inline-flex", justifyContent: "center" }}>
-                    {ciInfo.kind === "mouse" ? (
-                      <MousePointerClick size={11} strokeWidth={1.75} />
-                    ) : ciInfo.kind === "key" ? (
-                      <KeyboardIcon size={11} strokeWidth={1.75} />
-                    ) : (
-                      <Clock size={11} strokeWidth={1.75} />
-                    )}
-                  </span>
-                  <span className="macro-child-title">
-                    {childIsPath && (
-                      <button
-                        type="button"
-                        className="macro-expand-btn"
-                        aria-label={childExpanded ? strings.collapseBlock : strings.expandBlock}
-                        aria-expanded={childExpanded}
-                        onClick={() => onToggleExpand(child.id)}
-                      >
-                        {childExpanded ? (
-                          <ChevronDown size={11} strokeWidth={2} />
-                        ) : (
-                          <ChevronRight size={11} strokeWidth={2} />
-                        )}
-                      </button>
-                    )}
-                    <span>{ciInfo.title}</span>
-                    {ciInfo.sub && (
-                      <span className="telemetry-sub" style={{ fontSize: 10 }}>
-                        {ciInfo.sub}
-                      </span>
-                    )}
-                    {getRepeat(child) > 1 && (
-                      <span className="telemetry-sub" style={{ fontSize: 10 }}>
-                        x{getRepeat(child)}
-                      </span>
-                    )}
-                  </span>
-                  <span className="tabular telemetry-sub" style={{ fontSize: 10, textAlign: "right" }}>
-                    {getDelayAfter(child) > 0 ? `+${getDelayAfter(child)}ms` : ""}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn icon-btn--danger"
-                    style={{ width: 20, height: 20 }}
-                    aria-label={strings.delete}
-                    onClick={() => onDeleteGroupChild(step.id, ci)}
-                  >
-                    <Trash2 size={10} strokeWidth={1.75} />
-                  </button>
-                </div>
-                {childIsPath && childExpanded && (
-                  <div className="macro-block-drawer macro-block-drawer--nested">
-                    {visiblePts.map((pt, pi) => (
-                      <div key={`${child.id}-p-${pi}`} className="macro-point-row">
-                        <span className="tabular telemetry-sub" style={{ fontSize: 9.5 }}>
-                          #{pi + 1}
-                        </span>
-                        <span className="tabular">
-                          {pt.x}, {pt.y}
-                        </span>
-                        <span className="tabular telemetry-sub" style={{ fontSize: 10 }}>
-                          +{pt.dt_ms}ms
-                        </span>
-                        <button
-                          type="button"
-                          className="icon-btn icon-btn--danger"
-                          style={{ width: 18, height: 18 }}
-                          aria-label={strings.delete}
-                          onClick={() => onDeletePathPoint(step.id, ci, pi)}
-                        >
-                          <Trash2 size={9} strokeWidth={1.75} />
-                        </button>
-                      </div>
-                    ))}
-                    {child.points.length > childPtsLimit && (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        style={{ height: 22, fontSize: 10.5, alignSelf: "flex-start" }}
-                        onClick={() => onShowMorePoints(child.id)}
-                      >
-                        {strings.showAllPoints} +{Math.min(PATH_POINTS_PAGE, child.points.length - childPtsLimit)} / {child.points.length} {strings.pointsLabel}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+        <div className="macro-block-children">
+          {step.steps.length === 0 ? (
+            <div
+              className="macro-empty-block"
+              style={{ paddingLeft: 28 + indentPx }}
+            >
+              {strings.noSteps}
+            </div>
+          ) : (
+            step.steps.slice(0, visibleChildrenCount).map((child, ci) => (
+              <MacroNodeRow
+                key={child.id}
+                step={child}
+                idx={ci}
+                parentId={step.id}
+                depth={depth + 1}
+                indexPath={`${indexPath}.${ci + 1}`}
+                selectedStepId={selectedStepId}
+                executingTopIdx={executingTopIdx}
+                macroRunning={macroRunning}
+                dragActiveId={dragActiveId}
+                editingDelayStepId={editingDelayStepId}
+                renamingBlockId={renamingBlockId}
+                expandedIds={expandedIds}
+                visibleChildrenMap={visibleChildrenMap}
+                visiblePointsMap={visiblePointsMap}
+                strings={strings}
+                onSelect={onSelect}
+                onToggleMute={onToggleMute}
+                onBeginDrag={onBeginDrag}
+                onToggleExpand={onToggleExpand}
+                onAdjustRepeat={onAdjustRepeat}
+                onStartEditDelay={onStartEditDelay}
+                onEndEditDelay={onEndEditDelay}
+                onChangeDelay={onChangeDelay}
+                onStartRenameBlock={onStartRenameBlock}
+                onCommitRenameBlock={onCommitRenameBlock}
+                onCancelRenameBlock={onCancelRenameBlock}
+                onAddInsideBlock={onAddInsideBlock}
+                onDecompose={onDecompose}
+                onMove={onMove}
+                onDuplicate={onDuplicate}
+                onDelete={onDelete}
+                onDeletePathPoint={onDeletePathPoint}
+                onShowMoreChildren={onShowMoreChildren}
+                onShowMorePoints={onShowMorePoints}
+              />
+            ))
+          )}
           {step.steps.length > visibleChildrenCount && (
             <button
               type="button"
               className="btn btn-sm btn-ghost"
-              style={{ height: 22, fontSize: 10.5, alignSelf: "flex-start", marginTop: 2 }}
+              style={{
+                height: 22,
+                fontSize: 10.5,
+                alignSelf: "flex-start",
+                marginLeft: 28 + indentPx,
+                marginTop: 2,
+              }}
               onClick={() => onShowMoreChildren(step.id)}
             >
-              +{Math.min(MAX_INLINE_GROUP_CHILDREN, step.steps.length - visibleChildrenCount)} / {step.steps.length} {strings.blockStepsLabel}
+              +{Math.min(MAX_INLINE_GROUP_CHILDREN, step.steps.length - visibleChildrenCount)} /{" "}
+              {step.steps.length} {strings.blockStepsLabel}
             </button>
           )}
         </div>
@@ -641,11 +684,14 @@ const MacroRow = memo(function MacroRow({
       {isExpanded && step.type === "mouse_path" && (() => {
         const ptsLimit = visiblePointsMap.get(step.id) ?? MAX_INLINE_PATH_POINTS;
         return (
-          <div className="macro-block-drawer">
+          <div
+            className="macro-block-drawer"
+            style={indentPx > 0 ? { paddingLeft: 32 + indentPx } : undefined}
+          >
             {step.points.slice(0, ptsLimit).map((pt, pi) => (
               <div key={`${step.id}-p-${pi}`} className="macro-point-row">
                 <span className="tabular telemetry-sub" style={{ fontSize: 10 }}>
-                  {String(idx + 1).padStart(2, "0")}.{pi + 1}
+                  {indexPath}.{pi + 1}
                 </span>
                 <span className="tabular">
                   {pt.x}, {pt.y}
@@ -658,7 +704,7 @@ const MacroRow = memo(function MacroRow({
                   className="icon-btn icon-btn--danger"
                   style={{ width: 18, height: 18 }}
                   aria-label={strings.delete}
-                  onClick={() => onDeletePathPoint(step.id, null, pi)}
+                  onClick={() => onDeletePathPoint(step.id, pi)}
                 >
                   <Trash2 size={9} strokeWidth={1.75} />
                 </button>
@@ -671,7 +717,9 @@ const MacroRow = memo(function MacroRow({
                 style={{ height: 22, fontSize: 10.5, alignSelf: "flex-start" }}
                 onClick={() => onShowMorePoints(step.id)}
               >
-                {strings.showAllPoints} +{Math.min(PATH_POINTS_PAGE, step.points.length - ptsLimit)} / {step.points.length} {strings.pointsLabel}
+                {strings.showAllPoints} +
+                {Math.min(PATH_POINTS_PAGE, step.points.length - ptsLimit)} / {step.points.length}{" "}
+                {strings.pointsLabel}
               </button>
             )}
           </div>
@@ -701,6 +749,7 @@ export const MacroTab = memo(function MacroTab({
 }: MacroTabProps) {
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [editingDelayStepId, setEditingDelayStepId] = useState<string | null>(null);
+  const [renamingBlockId, setRenamingBlockId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [renameText, setRenameText] = useState("");
   const [quickInputVal, setQuickInputVal] = useState("");
@@ -716,16 +765,10 @@ export const MacroTab = memo(function MacroTab({
   const [blockNameDraft, setBlockNameDraft] = useState<string>("");
   const recWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // Live-moving pointer-event drag-and-drop (direct rAF transform, zero per-move React re-render)
-  const [dragPreviewSteps, setDragPreviewSteps] = useState<MacroStep[] | null>(null);
+  // Zero-re-render rAF tree-aware pointer drag-and-drop
   const [dragActiveId, setDragActiveId] = useState<string | null>(null);
-  const wrapRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const rowElRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const dragPreviewRef = useRef<MacroStep[] | null>(null);
-  const dragActiveIdRef = useRef<string | null>(null);
-  const dragAnchorYRef = useRef<number>(0);
-  const dragPendingOffsetRef = useRef<number>(0);
-  const dragRafRef = useRef<number | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const dropLineRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const configRef = useRef(config);
@@ -740,9 +783,20 @@ export const MacroTab = memo(function MacroTab({
     config.macros.find((m) => m.id === config.active_macro_id) ?? config.macros[0];
   const activeMacroRef = useRef(activeMacro);
   activeMacroRef.current = activeMacro;
-  const displaySteps = dragPreviewSteps ?? activeMacro.steps;
-  const selectedStep =
-    activeMacro.steps.find((s) => s.id === selectedStepId) ?? activeMacro.steps[0] ?? null;
+  const selectedStep = useMemo(
+    () => (selectedStepId ? findStepById(activeMacro.steps, selectedStepId) : null),
+    [activeMacro.steps, selectedStepId]
+  );
+
+  // Select first step automatically on initial load / macro switch if nothing is selected,
+  // while keeping deleteSafe (deleting a step clears selection instead of jumping to step 0).
+  const lastMacroInitRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastMacroInitRef.current !== activeMacro.id) {
+      lastMacroInitRef.current = activeMacro.id;
+      setSelectedStepId(activeMacro.steps[0]?.id ?? null);
+    }
+  }, [activeMacro.id, activeMacro.steps]);
 
   useEffect(() => {
     return () => {
@@ -754,7 +808,7 @@ export const MacroTab = memo(function MacroTab({
     };
   }, []);
 
-  function showToast(text: string, isError = false) {
+  const showToast = useCallback((text: string, isError = false) => {
     setFileToast({ text, isError });
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -763,7 +817,7 @@ export const MacroTab = memo(function MacroTab({
       setFileToast(null);
       toastTimerRef.current = null;
     }, 3200);
-  }
+  }, []);
 
   const toggleExpand = useCallback((id: string) => {
     setExpandedIds((prev) => {
@@ -777,7 +831,10 @@ export const MacroTab = memo(function MacroTab({
   const handleShowMoreChildren = useCallback((groupId: string) => {
     setVisibleChildrenMap((prev) => {
       const next = new Map(prev);
-      next.set(groupId, (prev.get(groupId) ?? MAX_INLINE_GROUP_CHILDREN) + MAX_INLINE_GROUP_CHILDREN);
+      next.set(
+        groupId,
+        (prev.get(groupId) ?? MAX_INLINE_GROUP_CHILDREN) + MAX_INLINE_GROUP_CHILDREN
+      );
       return next;
     });
   }, []);
@@ -788,16 +845,6 @@ export const MacroTab = memo(function MacroTab({
       next.set(pathId, (prev.get(pathId) ?? MAX_INLINE_PATH_POINTS) + PATH_POINTS_PAGE);
       return next;
     });
-  }, []);
-
-  const registerWrapRef = useCallback((stepId: string, el: HTMLDivElement | null) => {
-    if (el) wrapRefs.current.set(stepId, el);
-    else wrapRefs.current.delete(stepId);
-  }, []);
-
-  const registerRowElRef = useCallback((stepId: string, el: HTMLDivElement | null) => {
-    if (el) rowElRefs.current.set(stepId, el);
-    else rowElRefs.current.delete(stepId);
   }, []);
 
   const updateActiveMacroStable = useCallback(
@@ -832,6 +879,7 @@ export const MacroTab = memo(function MacroTab({
     setVisibleChildrenMap(new Map());
     setVisiblePointsMap(new Map());
     setEditingDelayStepId(null);
+    setRenamingBlockId(null);
   }, [activeMacro.id]);
 
   useEffect(() => {
@@ -884,7 +932,7 @@ export const MacroTab = memo(function MacroTab({
   const updateStep = useCallback(
     (next: MacroStep, debounced = false) => {
       updateActiveMacroStable(
-        (m) => ({ ...m, steps: m.steps.map((s) => (s.id === next.id ? next : s)) }),
+        (m) => ({ ...m, steps: updateStepInTree(m.steps, next.id, () => next) }),
         debounced
       );
     },
@@ -893,60 +941,106 @@ export const MacroTab = memo(function MacroTab({
 
   const deleteStep = useCallback(
     (id: string) => {
-      updateActiveMacroStable((m) => ({ ...m, steps: m.steps.filter((s) => s.id !== id) }));
+      updateActiveMacroStable((m) => ({ ...m, steps: deleteStepInTree(m.steps, id) }));
       setSelectedStepId((prev) => (prev === id ? null : prev));
       setEditingDelayStepId((prev) => (prev === id ? null : prev));
+      setRenamingBlockId((prev) => (prev === id ? null : prev));
     },
     [updateActiveMacroStable]
   );
 
   const moveStep = useCallback(
-    (index: number, delta: number) => {
+    (stepId: string, delta: number) => {
       const steps = activeMacroRef.current.steps;
-      const target = index + delta;
-      if (target < 0 || target >= steps.length) return;
-      updateActiveMacroStable((m) => {
-        const next = [...m.steps];
-        const [item] = next.splice(index, 1);
-        next.splice(target, 0, item);
-        return { ...m, steps: next };
-      });
+      const loc = findStepLocation(steps, stepId);
+      if (!loc) return;
+      const siblings =
+        loc.parentId === null
+          ? steps
+          : (() => {
+              const p = findStepById(steps, loc.parentId);
+              return p && p.type === "group" ? p.steps : [];
+            })();
+      const targetIdx = loc.index + delta;
+      if (targetIdx < 0 || targetIdx >= siblings.length) return;
+      const insertAt = delta > 0 ? targetIdx + 1 : targetIdx;
+      updateActiveMacroStable((m) => ({
+        ...m,
+        steps: moveStepInTree(m.steps, stepId, { parentId: loc.parentId, index: insertAt }),
+      }));
     },
     [updateActiveMacroStable]
   );
 
   const duplicateStep = useCallback(
-    (index: number) => {
-      const orig = activeMacroRef.current.steps[index];
-      if (!orig) return;
-      const copy = cloneStepWithNewIds(orig);
-      updateActiveMacroStable((m) => {
-        const next = [...m.steps];
-        next.splice(index + 1, 0, copy);
-        return { ...m, steps: next };
-      });
+    (stepId: string) => {
+      const loc = findStepLocation(activeMacroRef.current.steps, stepId);
+      if (!loc) return;
+      const copy = cloneStepWithNewIds(loc.step);
+      updateActiveMacroStable((m) => ({
+        ...m,
+        steps: insertStepInTree(m.steps, loc.parentId, copy, loc.index + 1),
+      }));
       setSelectedStepId(copy.id);
     },
     [updateActiveMacroStable]
   );
 
-  const decomposeStepAt = useCallback(
-    (index: number) => {
-      const target = activeMacroRef.current.steps[index];
-      if (!target) return;
+  const decomposeStep = useCallback(
+    (stepId: string) => {
+      const steps = activeMacroRef.current.steps;
+      const loc = findStepLocation(steps, stepId);
+      if (!loc) return;
+      const target = loc.step;
       let expanded: MacroStep[] = [];
       if (target.type === "group") {
-        expanded = target.steps.map((c) => {
-          const cloned = cloneStepWithNewIds(c);
-          return target.enabled ? cloned : { ...cloned, enabled: false };
-        });
-        if (expanded.length > 0 && target.delay_after_ms > 0) {
-          const last = expanded[expanded.length - 1];
-          if (last.type !== "delay") {
-            expanded[expanded.length - 1] = {
-              ...last,
-              delay_after_ms: Math.min(600_000, last.delay_after_ms + target.delay_after_ms),
-            };
+        // Respect repeat > 1 (with 35ms inter-repeat gap) and preserve trailing delay_after_ms.
+        const reps = Math.max(1, Math.min(target.repeat, 100));
+        for (let r = 0; r < reps; r += 1) {
+          for (const c of target.steps) {
+            if (expanded.length >= 500) break;
+            const cloned = cloneStepWithNewIds(c);
+            expanded.push(target.enabled ? cloned : { ...cloned, enabled: false });
+          }
+          if (r + 1 < reps && expanded.length < 500) {
+            const last = expanded[expanded.length - 1];
+            if (last) {
+              if (last.type === "delay") {
+                expanded[expanded.length - 1] = {
+                  ...last,
+                  ms: Math.min(600_000, last.ms + 35),
+                };
+              } else {
+                expanded[expanded.length - 1] = {
+                  ...last,
+                  delay_after_ms: Math.min(600_000, last.delay_after_ms + 35),
+                };
+              }
+            }
+          }
+          if (expanded.length >= 500) break;
+        }
+        if (target.delay_after_ms > 0) {
+          if (expanded.length > 0) {
+            const last = expanded[expanded.length - 1];
+            if (last.type === "delay") {
+              expanded[expanded.length - 1] = {
+                ...last,
+                ms: Math.min(600_000, last.ms + target.delay_after_ms),
+              };
+            } else {
+              expanded[expanded.length - 1] = {
+                ...last,
+                delay_after_ms: Math.min(600_000, last.delay_after_ms + target.delay_after_ms),
+              };
+            }
+          } else {
+            expanded.push({
+              type: "delay",
+              id: makeStepId(),
+              ms: Math.min(600_000, Math.max(1, target.delay_after_ms)),
+              enabled: target.enabled,
+            });
           }
         }
       } else if (target.type === "mouse_path") {
@@ -967,8 +1061,10 @@ export const MacroTab = memo(function MacroTab({
         return;
       }
       updateActiveMacroStable((m) => {
-        const next = [...m.steps];
-        next.splice(index, 1, ...expanded);
+        let next = deleteStepInTree(m.steps, target.id);
+        for (let i = 0; i < expanded.length; i += 1) {
+          next = insertStepInTree(next, loc.parentId, expanded[i], loc.index + i);
+        }
         return { ...m, steps: next };
       });
       setExpandedIds((prev) => {
@@ -985,7 +1081,7 @@ export const MacroTab = memo(function MacroTab({
     (stepId: string) => {
       updateActiveMacroStable((m) => ({
         ...m,
-        steps: m.steps.map((s) => (s.id === stepId ? { ...s, enabled: !s.enabled } : s)),
+        steps: updateStepInTree(m.steps, stepId, (s) => ({ ...s, enabled: !s.enabled })),
       }));
     },
     [updateActiveMacroStable]
@@ -995,9 +1091,7 @@ export const MacroTab = memo(function MacroTab({
     (stepId: string, delta: number) => {
       updateActiveMacroStable((m) => ({
         ...m,
-        steps: m.steps.map((s) =>
-          s.id === stepId ? setRepeat(s, getRepeat(s) + delta) : s
-        ),
+        steps: updateStepInTree(m.steps, stepId, (s) => setRepeat(s, getRepeat(s) + delta)),
       }));
     },
     [updateActiveMacroStable]
@@ -1016,7 +1110,7 @@ export const MacroTab = memo(function MacroTab({
       updateActiveMacroStable(
         (m) => ({
           ...m,
-          steps: m.steps.map((s) => (s.id === stepId ? setDelayAfter(s, ms) : s)),
+          steps: updateStepInTree(m.steps, stepId, (s) => setDelayAfter(s, ms)),
         }),
         true
       );
@@ -1024,180 +1118,284 @@ export const MacroTab = memo(function MacroTab({
     [updateActiveMacroStable]
   );
 
-  const handleUpdateGroupChildMute = useCallback(
-    (groupId: string, childIdx: number) => {
-      updateActiveMacroStable((m) => ({
-        ...m,
-        steps: m.steps.map((s) =>
-          s.id === groupId && s.type === "group"
-            ? {
-                ...s,
-                steps: s.steps.map((c, i) =>
-                  i === childIdx ? { ...c, enabled: !c.enabled } : c
-                ),
-              }
-            : s
-        ),
-      }));
+  const handleStartRenameBlock = useCallback((blockId: string) => {
+    setRenamingBlockId(blockId);
+  }, []);
+
+  const handleCommitRenameBlock = useCallback(
+    (blockId: string, nextName: string) => {
+      const trimmed = nextName.trim();
+      if (trimmed) {
+        updateActiveMacroStable((m) => ({
+          ...m,
+          steps: updateStepInTree(m.steps, blockId, (s) =>
+            s.type === "group" ? { ...s, name: trimmed } : s
+          ),
+        }));
+      }
+      setRenamingBlockId(null);
     },
     [updateActiveMacroStable]
   );
 
-  const handleDeleteGroupChild = useCallback(
-    (groupId: string, childIdx: number) => {
+  const handleCancelRenameBlock = useCallback(() => {
+    setRenamingBlockId(null);
+  }, []);
+
+  const handleAddInsideBlock = useCallback(
+    (blockId: string) => {
+      const newStep: MacroStep = {
+        type: "key_tap",
+        id: makeStepId(),
+        vk: 0x45,
+        label: "E",
+        dwell_ms: 25,
+        extended: false,
+        ctrl: false,
+        alt: false,
+        shift: false,
+        repeat: 1,
+        delay_after_ms: activeMacroRef.current.default_gap_ms,
+        enabled: true,
+      };
       updateActiveMacroStable((m) => ({
         ...m,
-        steps: m.steps.flatMap((s) => {
-          if (s.id !== groupId || s.type !== "group") return [s];
-          const nextSteps = s.steps.filter((_, i) => i !== childIdx);
-          return nextSteps.length === 0 ? [] : [{ ...s, steps: nextSteps }];
-        }),
+        steps: insertStepInTree(m.steps, blockId, newStep),
       }));
+      setExpandedIds((prev) => new Set(prev).add(blockId));
+      setSelectedStepId(newStep.id);
     },
     [updateActiveMacroStable]
   );
 
   const handleDeletePathPoint = useCallback(
-    (ownerStepId: string, groupChildIdx: number | null, pointIdx: number) => {
+    (ownerStepId: string, pointIdx: number) => {
       updateActiveMacroStable((m) => ({
         ...m,
-        steps: m.steps.flatMap((s) => {
-          if (s.id !== ownerStepId) return [s];
-          if (groupChildIdx === null && s.type === "mouse_path") {
-            const nextPts = s.points.filter((_, i) => i !== pointIdx);
-            return nextPts.length === 0 ? [] : [{ ...s, points: nextPts }];
-          }
-          if (groupChildIdx !== null && s.type === "group") {
-            const nextSteps = s.steps.flatMap((c, ci) => {
-              if (ci !== groupChildIdx || c.type !== "mouse_path") return [c];
-              const nextPts = c.points.filter((_, i) => i !== pointIdx);
-              return nextPts.length === 0 ? [] : [{ ...c, points: nextPts }];
-            });
-            return nextSteps.length === 0 ? [] : [{ ...s, steps: nextSteps }];
-          }
-          return [s];
+        steps: updateStepInTree(m.steps, ownerStepId, (s) => {
+          if (s.type !== "mouse_path") return s;
+          return { ...s, points: s.points.filter((_, i) => i !== pointIdx) };
         }),
       }));
     },
     [updateActiveMacroStable]
   );
 
+  // Zero-re-render rAF tree-aware pointer drag-and-drop
   const beginPointerDrag = useCallback(
     (stepId: string, e: React.PointerEvent) => {
       e.preventDefault();
       e.stopPropagation();
       dragCleanupRef.current?.();
-      const initial = [...activeMacroRef.current.steps];
-      dragPreviewRef.current = initial;
-      dragActiveIdRef.current = stepId;
-      const startRect = wrapRefs.current.get(stepId)?.getBoundingClientRect();
-      const startY = Number.isFinite(e.clientY)
-        ? e.clientY
-        : startRect
-          ? startRect.top + startRect.height / 2
-          : 0;
-      dragAnchorYRef.current = startY;
-      dragPendingOffsetRef.current = 0;
-      setDragPreviewSteps(initial);
       setDragActiveId(stepId);
 
-      const applyTransform = () => {
-        dragRafRef.current = null;
-        const activeId = dragActiveIdRef.current;
-        if (!activeId) return;
-        const el = rowElRefs.current.get(activeId);
-        if (el) {
-          el.style.transform = `translateY(${dragPendingOffsetRef.current}px)`;
+      let lastClientY = Number.isFinite(e.clientY) ? e.clientY : 0;
+      let rafId: number | null = null;
+      let currentTarget: DropTarget | null = null;
+      let currentHighlightEl: HTMLElement | null = null;
+      let hoverExpandTimer: number | null = null;
+      let hoverExpandBlockId: string | null = null;
+
+      const clearVisuals = () => {
+        if (currentHighlightEl) {
+          currentHighlightEl.removeAttribute("data-drop-into");
+          currentHighlightEl.removeAttribute("data-drop-invalid");
+          currentHighlightEl = null;
+        }
+        if (dropLineRef.current) {
+          dropLineRef.current.hidden = true;
+        }
+        if (hoverExpandTimer !== null) {
+          window.clearTimeout(hoverExpandTimer);
+          hoverExpandTimer = null;
+        }
+        hoverExpandBlockId = null;
+      };
+
+      const computeAndRenderTarget = (clientY: number) => {
+        const listEl = listRef.current;
+        if (!listEl) return null;
+        const listRect = listEl.getBoundingClientRect();
+        const rows = Array.from(listEl.querySelectorAll<HTMLElement>(".macro-row"));
+        if (rows.length === 0) return null;
+
+        let chosenRow: HTMLElement | null = null;
+        let chosenRect: DOMRect | null = null;
+        for (const rEl of rows) {
+          const rect = rEl.getBoundingClientRect();
+          if (clientY >= rect.top && clientY <= rect.bottom) {
+            chosenRow = rEl;
+            chosenRect = rect;
+            break;
+          }
+        }
+        if (!chosenRow || !chosenRect) {
+          const firstRect = rows[0].getBoundingClientRect();
+          const lastRect = rows[rows.length - 1].getBoundingClientRect();
+          if (clientY < firstRect.top) {
+            chosenRow = rows[0];
+            chosenRect = firstRect;
+          } else {
+            chosenRow = rows[rows.length - 1];
+            chosenRect = lastRect;
+          }
+        }
+
+        const rowId = chosenRow.dataset.nodeId ?? "";
+        const rowParentId = chosenRow.dataset.parentId ? chosenRow.dataset.parentId : null;
+        const rowIndex = Number(chosenRow.dataset.nodeIndex ?? "0");
+        const rowDepth = Number(chosenRow.dataset.depth ?? "0");
+        const isGroup = chosenRow.dataset.isGroup === "true";
+        const isExpanded = chosenRow.dataset.isExpanded === "true";
+        const childCount = Number(chosenRow.dataset.childCount ?? "0");
+
+        const relY = chosenRect.height > 0 ? (clientY - chosenRect.top) / chosenRect.height : 0.5;
+
+        let mode: "before" | "into" | "after" = "after";
+        let target: DropTarget;
+        let lineDepth = rowDepth;
+        let lineY = chosenRect.bottom - listRect.top + listEl.scrollTop;
+
+        if (isGroup && relY >= 0.25 && relY <= 0.75) {
+          mode = "into";
+          target = { parentId: rowId, index: isExpanded ? 0 : childCount };
+          lineDepth = rowDepth + 1;
+        } else if (relY < (isGroup ? 0.25 : 0.5)) {
+          mode = "before";
+          target = { parentId: rowParentId, index: rowIndex };
+          lineY = chosenRect.top - listRect.top + listEl.scrollTop;
+        } else {
+          mode = "after";
+          if (isGroup && isExpanded && childCount > 0) {
+            target = { parentId: rowId, index: 0 };
+            lineDepth = rowDepth + 1;
+          } else {
+            target = { parentId: rowParentId, index: rowIndex + 1 };
+          }
+          lineY = chosenRect.bottom - listRect.top + listEl.scrollTop;
+        }
+
+        const valid = canDropStep(activeMacroRef.current.steps, stepId, target.parentId);
+
+        if (currentHighlightEl && currentHighlightEl !== chosenRow) {
+          currentHighlightEl.removeAttribute("data-drop-into");
+          currentHighlightEl.removeAttribute("data-drop-invalid");
+          currentHighlightEl = null;
+        }
+
+        if (mode === "into") {
+          if (dropLineRef.current) dropLineRef.current.hidden = true;
+          chosenRow.setAttribute(valid ? "data-drop-into" : "data-drop-invalid", "true");
+          chosenRow.removeAttribute(valid ? "data-drop-invalid" : "data-drop-into");
+          currentHighlightEl = chosenRow;
+          if (valid && !isExpanded && hoverExpandBlockId !== rowId) {
+            if (hoverExpandTimer !== null) window.clearTimeout(hoverExpandTimer);
+            hoverExpandBlockId = rowId;
+            hoverExpandTimer = window.setTimeout(() => {
+              setExpandedIds((prev) => {
+                const next = new Set(prev);
+                next.add(rowId);
+                return next;
+              });
+            }, 450);
+          }
+        } else {
+          if (hoverExpandTimer !== null) {
+            window.clearTimeout(hoverExpandTimer);
+            hoverExpandTimer = null;
+            hoverExpandBlockId = null;
+          }
+          if (dropLineRef.current) {
+            if (valid) {
+              dropLineRef.current.hidden = false;
+              dropLineRef.current.style.transform = `translateY(${Math.max(0, Math.round(lineY))}px)`;
+              dropLineRef.current.style.left = `${10 + Math.min(lineDepth, MAX_BLOCK_DEPTH) * 20}px`;
+            } else {
+              dropLineRef.current.hidden = true;
+            }
+          }
+        }
+
+        return valid ? target : null;
+      };
+
+      const stepFrame = () => {
+        rafId = null;
+        const listEl = listRef.current;
+        let scrolling = false;
+        if (listEl) {
+          const rect = listEl.getBoundingClientRect();
+          const prevScroll = listEl.scrollTop;
+          if (lastClientY < rect.top + 36) {
+            listEl.scrollTop -= 6;
+            scrolling = listEl.scrollTop !== prevScroll;
+          } else if (lastClientY > rect.bottom - 36) {
+            listEl.scrollTop += 6;
+            scrolling = listEl.scrollTop !== prevScroll;
+          }
+        }
+        currentTarget = computeAndRenderTarget(lastClientY);
+        if (scrolling && rafId === null) {
+          rafId = window.requestAnimationFrame(stepFrame);
         }
       };
 
       const onMove = (ev: PointerEvent) => {
-        const initialList = dragPreviewRef.current;
-        const activeId = dragActiveIdRef.current;
-        if (!initialList || !activeId) return;
-        let list: MacroStep[] = initialList;
-        const y = ev.clientY;
-        if (!Number.isFinite(y)) return;
-
-        let curIdx = list.findIndex((s) => s.id === activeId);
-        if (curIdx < 0) return;
-
-        let changed = false;
-        while (y > dragAnchorYRef.current && curIdx < list.length - 1) {
-          const nextEl = wrapRefs.current.get(list[curIdx + 1].id);
-          if (!nextEl) break;
-          const r = nextEl.getBoundingClientRect();
-          const mid = r.top + r.height / 2;
-          if (y <= mid) break;
-          const nextList = [...list];
-          const [item] = nextList.splice(curIdx, 1);
-          nextList.splice(curIdx + 1, 0, item);
-          list = nextList;
-          curIdx += 1;
-          dragAnchorYRef.current += r.height;
-          changed = true;
-        }
-        while (y < dragAnchorYRef.current && curIdx > 0) {
-          const prevEl = wrapRefs.current.get(list[curIdx - 1].id);
-          if (!prevEl) break;
-          const r = prevEl.getBoundingClientRect();
-          const mid = r.top + r.height / 2;
-          if (y >= mid) break;
-          const nextList = [...list];
-          const [item] = nextList.splice(curIdx, 1);
-          nextList.splice(curIdx - 1, 0, item);
-          list = nextList;
-          curIdx -= 1;
-          dragAnchorYRef.current -= r.height;
-          changed = true;
-        }
-
-        if (changed) {
-          dragPreviewRef.current = list;
-          setDragPreviewSteps(list);
-        }
-        dragPendingOffsetRef.current = y - dragAnchorYRef.current;
-        if (dragRafRef.current === null) {
-          dragRafRef.current = window.requestAnimationFrame(applyTransform);
-        }
-      };
-
-      const clearActiveTransform = () => {
-        if (dragRafRef.current !== null) {
-          window.cancelAnimationFrame(dragRafRef.current);
-          dragRafRef.current = null;
-        }
-        const activeId = dragActiveIdRef.current;
-        if (activeId) {
-          const el = rowElRefs.current.get(activeId);
-          if (el) el.style.transform = "";
+        if (!Number.isFinite(ev.clientY)) return;
+        lastClientY = ev.clientY;
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(stepFrame);
         }
       };
 
       const cleanup = () => {
-        clearActiveTransform();
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        clearVisuals();
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("blur", onCancel);
+        window.removeEventListener("keydown", onKeyDown);
         dragCleanupRef.current = null;
       };
 
       const onUp = () => {
-        const finalSteps = dragPreviewRef.current;
+        // Compute synchronously from latest pointer position so fast/synthetic drags commit cleanly.
+        const finalTarget = computeAndRenderTarget(lastClientY) ?? currentTarget;
         cleanup();
-        dragPreviewRef.current = null;
-        dragActiveIdRef.current = null;
-        setDragPreviewSteps(null);
         setDragActiveId(null);
-        if (finalSteps) {
-          updateActiveMacroStable((m) => ({ ...m, steps: finalSteps }));
+        if (finalTarget) {
+          updateActiveMacroStable((m) => ({
+            ...m,
+            steps: moveStepInTree(m.steps, stepId, finalTarget),
+          }));
+          if (finalTarget.parentId !== null) {
+            const pid = finalTarget.parentId;
+            setExpandedIds((prev) => (prev.has(pid) ? prev : new Set(prev).add(pid)));
+          }
+        }
+      };
+
+      const onCancel = () => {
+        cleanup();
+        setDragActiveId(null);
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") {
+          onCancel();
         }
       };
 
       dragCleanupRef.current = cleanup;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("blur", onCancel);
+      window.addEventListener("keydown", onKeyDown);
     },
     [updateActiveMacroStable]
   );
@@ -1229,6 +1427,7 @@ export const MacroTab = memo(function MacroTab({
       ...structuredClone(activeMacro),
       id: `macro-${Date.now()}`,
       name: `${activeMacro.name} (${strings.copySuffix})`,
+      steps: activeMacro.steps.map(cloneStepWithNewIds),
     };
     onChange({
       ...config,
@@ -1258,6 +1457,20 @@ export const MacroTab = memo(function MacroTab({
   function addStep(step: MacroStep) {
     updateActiveMacro((m) => ({ ...m, steps: [...m.steps, step] }));
     setSelectedStepId(step.id);
+  }
+
+  function addEmptyBlock() {
+    const block: MacroStep = {
+      type: "group",
+      id: makeStepId(),
+      name: nextRecordingBlockName(activeMacro.steps, strings.blockLabel),
+      steps: [],
+      repeat: 1,
+      delay_after_ms: 0,
+      enabled: true,
+    };
+    addStep(block);
+    setExpandedIds((prev) => new Set(prev).add(block.id));
   }
 
   function addMouseClickStep(button: MouseButtonKind) {
@@ -1312,34 +1525,30 @@ export const MacroTab = memo(function MacroTab({
 
   function applyGapToAll() {
     const gap = Math.max(0, Math.min(60_000, activeMacro.default_gap_ms));
-    const apply = (s: MacroStep): MacroStep => {
-      if (s.type === "delay") return s;
-      if (s.type === "group") {
-        return { ...s, steps: s.steps.map(apply) };
-      }
-      return { ...s, delay_after_ms: gap };
-    };
     updateActiveMacro((m) => ({
       ...m,
-      steps: m.steps.map(apply),
+      steps: applyGapInTree(m.steps, gap),
     }));
   }
 
-  function wrapAllStepsAsBlock() {
-    if (activeMacro.steps.length < 2) return;
-    const flatChildren: MacroStep[] = [];
+  const canWrapAllSteps = useMemo(() => {
+    if (activeMacro.steps.length < 2) return false;
+    let maxH = 0;
     for (const s of activeMacro.steps) {
-      if (s.type === "group") {
-        flatChildren.push(...s.steps.map(cloneStepWithNewIds));
-      } else {
-        flatChildren.push(cloneStepWithNewIds(s));
-      }
+      const h = getSubtreeHeight(s);
+      if (h > maxH) maxH = h;
     }
+    // Wrapping puts existing steps at depth 1; deepest child must stay <= MAX_BLOCK_DEPTH.
+    return 1 + maxH <= MAX_BLOCK_DEPTH;
+  }, [activeMacro.steps]);
+
+  function wrapAllStepsAsBlock() {
+    if (!canWrapAllSteps) return;
     const block: MacroStep = {
       type: "group",
       id: makeStepId(),
-      name: `${strings.blockLabel} 1`,
-      steps: flatChildren,
+      name: nextRecordingBlockName(activeMacro.steps, strings.blockLabel),
+      steps: activeMacro.steps.map(cloneStepWithNewIds),
       repeat: 1,
       delay_after_ms: 0,
       enabled: true,
@@ -1349,35 +1558,52 @@ export const MacroTab = memo(function MacroTab({
     setExpandedIds((prev) => new Set(prev).add(block.id));
   }
 
+  const allExpandableIds = useMemo(
+    () => collectGroupIds(activeMacro.steps),
+    [activeMacro.steps]
+  );
+  const allExpanded =
+    allExpandableIds.length > 0 && allExpandableIds.every((id) => expandedIds.has(id));
+
+  function toggleExpandAll() {
+    if (allExpanded) {
+      setExpandedIds(new Set());
+    } else {
+      setExpandedIds(new Set(allExpandableIds));
+    }
+  }
+
   function handleListKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     if (!selectedStep) return;
     if (e.target instanceof HTMLInputElement) return;
-    const idx = activeMacro.steps.findIndex((s) => s.id === selectedStep.id);
-    if (idx < 0) return;
 
     if (e.key === "Delete") {
       e.preventDefault();
       deleteStep(selectedStep.id);
     } else if (e.ctrlKey && e.key.toLowerCase() === "d") {
       e.preventDefault();
-      duplicateStep(idx);
+      duplicateStep(selectedStep.id);
     } else if (e.altKey && e.key === "ArrowUp") {
       e.preventDefault();
-      moveStep(idx, -1);
+      moveStep(selectedStep.id, -1);
     } else if (e.altKey && e.key === "ArrowDown") {
       e.preventDefault();
-      moveStep(idx, 1);
+      moveStep(selectedStep.id, 1);
     }
   }
 
   function launchRecording() {
-    if (recMode === "window" && !liveRecWin) return;
+    if (recMode === "window" && !liveRecWin) {
+      setRecMenuOpen(true);
+      onRefreshWindows();
+      return;
+    }
     const targetHwnd = recMode === "window" && liveRecWin ? liveRecWin.hwnd : null;
     const targetLabel =
       recMode === "window" && liveRecWin ? liveRecWin.process_name || liveRecWin.title : null;
     setRecMenuOpen(false);
     (document.activeElement as HTMLElement | null)?.blur?.();
-    onStartRecordSession({
+    const res = onStartRecordSession({
       mode: recMode,
       target_hwnd: targetHwnd,
       target_label: targetLabel,
@@ -1386,7 +1612,14 @@ export const MacroTab = memo(function MacroTab({
       record_mouse_moves: config.record_mouse_moves,
       append: config.record_append,
       as_block: config.record_as_block,
+      active_macro_id: activeMacro.id,
+      block_name_prefix: strings.recordingPrefix,
     });
+    if (res && typeof (res as Promise<unknown>).catch === "function") {
+      void (res as Promise<unknown>).catch((err) => {
+        showToast(`${strings.recordStartFailed}: ${String(err)}`, true);
+      });
+    }
   }
 
   const totalDurationMs = useMemo(
@@ -1410,6 +1643,11 @@ export const MacroTab = memo(function MacroTab({
   );
 
   const stopKeyLabel = config.record_hotkey?.label ?? "F9";
+  const isPlayPausedGuard =
+    telemetry.macro_running &&
+    (telemetry.guard === "own_app_focused" ||
+      telemetry.guard === "cursor_over_gui" ||
+      telemetry.guard === "fixed_point_over_gui");
 
   return (
     <div className="macro-layout">
@@ -1537,16 +1775,37 @@ export const MacroTab = memo(function MacroTab({
 
         <div className="row-inline">
           <div className="macro-rec-wrap" ref={recWrapRef}>
-            <MonoTooltip text={strings.tipRecord} placement="bottom">
+            <div className="macro-split-rec">
+              <MonoTooltip text={strings.tipRecord} placement="bottom">
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isRecBusy ? "btn-record-active" : ""}`}
+                  disabled={telemetry.macro_running && !isRecBusy}
+                  onClick={() => {
+                    if (isRecBusy) {
+                      onStopRecord();
+                      return;
+                    }
+                    launchRecording();
+                  }}
+                >
+                  <CircleDot size={13} strokeWidth={1.75} />
+                  <span>
+                    {telemetry.macro_recording
+                      ? `${strings.stopRecord} (${stopKeyLabel})`
+                      : isCountingDown
+                      ? `${strings.recordingIn} ${telemetry.record_countdown_secs}s`
+                      : strings.record}
+                  </span>
+                </button>
+              </MonoTooltip>
               <button
                 type="button"
-                className={`btn btn-sm ${isRecBusy ? "btn-record-active" : ""}`}
+                className={`btn btn-sm macro-split-chevron ${isRecBusy ? "btn-record-active" : ""}`}
+                aria-label={strings.recordOptions}
                 aria-expanded={recMenuOpen}
+                disabled={isRecBusy || telemetry.macro_running}
                 onClick={() => {
-                  if (isRecBusy) {
-                    onStopRecord();
-                    return;
-                  }
                   const next = !recMenuOpen;
                   setRecMenuOpen(next);
                   if (next) {
@@ -1557,16 +1816,9 @@ export const MacroTab = memo(function MacroTab({
                   }
                 }}
               >
-                <CircleDot size={13} strokeWidth={1.75} />
-                <span>
-                  {telemetry.macro_recording
-                    ? `${strings.stopRecord} (${stopKeyLabel})`
-                    : isCountingDown
-                    ? `${strings.recordingIn} ${telemetry.record_countdown_secs}s`
-                    : strings.record}
-                </span>
+                <ChevronDown size={12} strokeWidth={2} />
               </button>
-            </MonoTooltip>
+            </div>
 
             {recMenuOpen && (
               <div className="macro-rec-popover" role="dialog" aria-label={strings.record}>
@@ -1650,7 +1902,7 @@ export const MacroTab = memo(function MacroTab({
                 </div>
 
                 <div className="row">
-                  <span className="section-hint">Mode</span>
+                  <span className="section-hint">{strings.modeLabel}</span>
                   <div className="segmented">
                     <button
                       type="button"
@@ -1712,7 +1964,10 @@ export const MacroTab = memo(function MacroTab({
           <MonoTooltip text={strings.tipPlay} placement="bottom">
             <button
               type="button"
-              className={`btn btn-sm ${telemetry.macro_running ? "btn-inverted" : ""}`}
+              className={`btn btn-sm ${
+                isPlayPausedGuard ? "btn-play-paused" : telemetry.macro_running ? "btn-inverted" : ""
+              }`}
+              disabled={isRecBusy || (!telemetry.macro_running && activeMacro.steps.length === 0)}
               onClick={onTogglePlay}
             >
               {telemetry.macro_running ? (
@@ -1720,13 +1975,20 @@ export const MacroTab = memo(function MacroTab({
               ) : (
                 <Play size={12} strokeWidth={2} />
               )}
-              <span>{telemetry.macro_running ? strings.stop : strings.play}</span>
+              <span>
+                {isPlayPausedGuard
+                  ? strings.playPausedFocus
+                  : telemetry.macro_running
+                  ? strings.stop
+                  : strings.play}
+              </span>
             </button>
           </MonoTooltip>
           <MonoTooltip text={strings.tipClear} placement="bottom">
             <button
               type="button"
               className="btn btn-sm btn-ghost btn-danger-ghost"
+              disabled={isRecBusy || telemetry.macro_running}
               onClick={() => {
                 updateActiveMacro((m) => ({ ...m, steps: [] }));
                 setSelectedStepId(null);
@@ -1766,7 +2028,10 @@ export const MacroTab = memo(function MacroTab({
             >
               {strings.addDelay}
             </button>
-            {activeMacro.steps.length >= 2 && (
+            <button type="button" className="btn btn-sm" onClick={addEmptyBlock}>
+              {strings.addBlock}
+            </button>
+            {canWrapAllSteps && (
               <MonoTooltip text={strings.groupAllSteps} placement="bottom">
                 <button
                   type="button"
@@ -1779,46 +2044,64 @@ export const MacroTab = memo(function MacroTab({
                 </button>
               </MonoTooltip>
             )}
+            {allExpandableIds.length > 0 && (
+              <MonoTooltip
+                text={allExpanded ? strings.collapseAll : strings.expandAll}
+                placement="bottom"
+              >
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 25, height: 25 }}
+                  aria-label={allExpanded ? strings.collapseAll : strings.expandAll}
+                  onClick={toggleExpandAll}
+                >
+                  {allExpanded ? (
+                    <ChevronsDownUp size={12} strokeWidth={1.75} />
+                  ) : (
+                    <ChevronsUpDown size={12} strokeWidth={1.75} />
+                  )}
+                </button>
+              </MonoTooltip>
+            )}
           </div>
 
           <div className="macro-list-head">
             <span />
             <span style={{ textAlign: "center" }}>#</span>
             <span />
-            <span>Action</span>
-            <span style={{ textAlign: "center" }}>Repeat</span>
-            <span style={{ textAlign: "center" }}>+ms</span>
-            <span style={{ textAlign: "right" }}>Order</span>
+            <span>{strings.colAction}</span>
+            <span style={{ textAlign: "center" }}>{strings.colRepeat}</span>
+            <span style={{ textAlign: "center" }}>{strings.colGap}</span>
+            <span style={{ textAlign: "right" }}>{strings.colOrder}</span>
           </div>
 
-          <div className="macro-list">
-            {displaySteps.length === 0 ? (
+          <div ref={listRef} className="macro-list">
+            <div ref={dropLineRef} className="macro-drop-line" hidden />
+            {activeMacro.steps.length === 0 ? (
               <div className="empty-state">
                 <Clock size={22} strokeWidth={1.5} />
                 <div>{strings.noSteps}</div>
               </div>
             ) : (
-              displaySteps.map((step, idx) => (
-                <MacroRow
+              activeMacro.steps.map((step, idx) => (
+                <MacroNodeRow
                   key={step.id}
                   step={step}
                   idx={idx}
-                  isSelected={selectedStep?.id === step.id}
-                  isExecuting={telemetry.macro_step_index === idx && telemetry.macro_running}
-                  isDragging={dragActiveId === step.id}
-                  isExpanded={
-                    (step.type === "group" || step.type === "mouse_path") &&
-                    expandedIds.has(step.id)
-                  }
-                  isEditingDelay={editingDelayStepId === step.id}
-                  visibleChildrenCount={
-                    visibleChildrenMap.get(step.id) ?? MAX_INLINE_GROUP_CHILDREN
-                  }
+                  parentId={null}
+                  depth={0}
+                  indexPath={String(idx + 1).padStart(2, "0")}
+                  selectedStepId={selectedStep?.id ?? null}
+                  executingTopIdx={telemetry.macro_step_index}
+                  macroRunning={telemetry.macro_running}
+                  dragActiveId={dragActiveId}
+                  editingDelayStepId={editingDelayStepId}
+                  renamingBlockId={renamingBlockId}
                   expandedIds={expandedIds}
+                  visibleChildrenMap={visibleChildrenMap}
                   visiblePointsMap={visiblePointsMap}
                   strings={strings}
-                  registerWrapRef={registerWrapRef}
-                  registerRowElRef={registerRowElRef}
                   onSelect={setSelectedStepId}
                   onToggleMute={handleToggleMute}
                   onBeginDrag={beginPointerDrag}
@@ -1827,12 +2110,14 @@ export const MacroTab = memo(function MacroTab({
                   onStartEditDelay={handleStartEditDelay}
                   onEndEditDelay={handleEndEditDelay}
                   onChangeDelay={handleChangeDelay}
-                  onDecompose={decomposeStepAt}
+                  onStartRenameBlock={handleStartRenameBlock}
+                  onCommitRenameBlock={handleCommitRenameBlock}
+                  onCancelRenameBlock={handleCancelRenameBlock}
+                  onAddInsideBlock={handleAddInsideBlock}
+                  onDecompose={decomposeStep}
                   onMove={moveStep}
                   onDuplicate={duplicateStep}
                   onDelete={deleteStep}
-                  onUpdateGroupChildMute={handleUpdateGroupChildMute}
-                  onDeleteGroupChild={handleDeleteGroupChild}
                   onDeletePathPoint={handleDeletePathPoint}
                   onShowMoreChildren={handleShowMoreChildren}
                   onShowMorePoints={handleShowMorePoints}
@@ -1900,7 +2185,7 @@ export const MacroTab = memo(function MacroTab({
               <p className="section-hint">{strings.selectStep}</p>
             ) : selectedStep.type === "delay" ? (
               <div className="row">
-                <span className="section-hint">Duration</span>
+                <span className="section-hint">{strings.durationLabel}</span>
                 <MonoStepper
                   ariaLabel="Delay ms"
                   min={1}
@@ -1940,6 +2225,7 @@ export const MacroTab = memo(function MacroTab({
                     options={[
                       { value: "single" as ClickKind, label: strings.single },
                       { value: "double" as ClickKind, label: strings.double },
+                      { value: "hold" as ClickKind, label: strings.holdAction },
                     ]}
                     onChange={(click_kind) => updateStep({ ...selectedStep, click_kind })}
                   />
@@ -2022,7 +2308,7 @@ export const MacroTab = memo(function MacroTab({
                   />
                 </div>
                 <div className="row">
-                  <span className="section-hint">Delay after</span>
+                  <span className="section-hint">{strings.delayAfterLabel}</span>
                   <MonoStepper
                     ariaLabel="Step delay after ms"
                     min={0}
@@ -2039,7 +2325,7 @@ export const MacroTab = memo(function MacroTab({
             ) : selectedStep.type === "key_tap" ? (
               <>
                 <div className="row">
-                  <span className="section-hint">Key</span>
+                  <span className="section-hint">{strings.keyLabel}</span>
                   <button
                     type="button"
                     className="keycap-pill"
@@ -2049,7 +2335,7 @@ export const MacroTab = memo(function MacroTab({
                   </button>
                 </div>
                 <div className="row">
-                  <span className="section-hint">Modifiers</span>
+                  <span className="section-hint">{strings.modifiersLabel}</span>
                   <div className="row-inline" style={{ gap: 4 }}>
                     {(["ctrl", "alt", "shift"] as const).map((mod) => (
                       <button
@@ -2091,7 +2377,7 @@ export const MacroTab = memo(function MacroTab({
                   />
                 </div>
                 <div className="row">
-                  <span className="section-hint">Delay after</span>
+                  <span className="section-hint">{strings.delayAfterLabel}</span>
                   <MonoStepper
                     ariaLabel="Step delay after ms"
                     min={0}
@@ -2115,7 +2401,7 @@ export const MacroTab = memo(function MacroTab({
                 </div>
                 {selectedStep.points.length > 0 && (
                   <div className="row">
-                    <span className="section-hint">Coords</span>
+                    <span className="section-hint">{strings.coordsLabel}</span>
                     <span className="telemetry-sub" style={{ fontSize: 10.5 }}>
                       {selectedStep.points[0].x},{selectedStep.points[0].y} -&gt;{" "}
                       {selectedStep.points[selectedStep.points.length - 1].x},
@@ -2130,7 +2416,7 @@ export const MacroTab = memo(function MacroTab({
                   </span>
                 </div>
                 <div className="row">
-                  <span className="section-hint">Delay after</span>
+                  <span className="section-hint">{strings.delayAfterLabel}</span>
                   <MonoStepper
                     ariaLabel="Step delay after ms"
                     min={0}
@@ -2147,10 +2433,7 @@ export const MacroTab = memo(function MacroTab({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => {
-                      const idx = activeMacro.steps.findIndex((s) => s.id === selectedStep.id);
-                      if (idx >= 0) decomposeStepAt(idx);
-                    }}
+                    onClick={() => decomposeStep(selectedStep.id)}
                   >
                     <Ungroup size={12} strokeWidth={1.75} />
                     <span>{strings.unpackBlock}</span>
@@ -2178,6 +2461,9 @@ export const MacroTab = memo(function MacroTab({
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        setBlockNameDraft(selectedStep.name);
                         e.currentTarget.blur();
                       }
                     }}
@@ -2208,7 +2494,7 @@ export const MacroTab = memo(function MacroTab({
                   />
                 </div>
                 <div className="row">
-                  <span className="section-hint">Delay after</span>
+                  <span className="section-hint">{strings.delayAfterLabel}</span>
                   <MonoStepper
                     ariaLabel="Step delay after ms"
                     min={0}
@@ -2225,10 +2511,7 @@ export const MacroTab = memo(function MacroTab({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => {
-                      const idx = activeMacro.steps.findIndex((s) => s.id === selectedStep.id);
-                      if (idx >= 0) decomposeStepAt(idx);
-                    }}
+                    onClick={() => decomposeStep(selectedStep.id)}
                   >
                     <Ungroup size={12} strokeWidth={1.75} />
                     <span>{strings.unpackBlock}</span>
@@ -2272,7 +2555,7 @@ export const MacroTab = memo(function MacroTab({
                   </MonoTooltip>
                 </div>
                 <div className="row">
-                  <span className="section-hint">Delay after</span>
+                  <span className="section-hint">{strings.delayAfterLabel}</span>
                   <MonoStepper
                     ariaLabel="Step delay after ms"
                     min={0}
@@ -2289,7 +2572,7 @@ export const MacroTab = memo(function MacroTab({
             ) : selectedStep.type === "key_down" || selectedStep.type === "key_up" ? (
               <>
                 <div className="row">
-                  <span className="section-hint">Key</span>
+                  <span className="section-hint">{strings.keyLabel}</span>
                   <button
                     type="button"
                     className="keycap-pill"
@@ -2299,7 +2582,7 @@ export const MacroTab = memo(function MacroTab({
                   </button>
                 </div>
                 <div className="row">
-                  <span className="section-hint">Delay after</span>
+                  <span className="section-hint">{strings.delayAfterLabel}</span>
                   <MonoStepper
                     ariaLabel="Step delay after ms"
                     min={0}
@@ -2330,7 +2613,12 @@ export const MacroTab = memo(function MacroTab({
                     type="button"
                     className="seg-btn"
                     data-active={activeMacro.replay_target === rt}
-                    onClick={() => updateActiveMacro((m) => ({ ...m, replay_target: rt }))}
+                    onClick={() => {
+                      updateActiveMacro((m) => ({ ...m, replay_target: rt }));
+                      if (rt === "background_window") {
+                        onRefreshWindows();
+                      }
+                    }}
                   >
                     {rt === "direct" ? strings.replayDirect : strings.replayWindow}
                   </button>

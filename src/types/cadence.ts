@@ -156,6 +156,8 @@ export interface MacroRecordSessionOptions {
   record_mouse_moves: boolean;
   append: boolean;
   as_block: boolean;
+  active_macro_id?: string;
+  block_name_prefix?: string;
 }
 
 export interface MacroScript {

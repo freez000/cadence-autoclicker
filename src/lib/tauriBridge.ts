@@ -70,7 +70,7 @@ export function createDefaultProfile(id: string, name: string): Profile {
       record_delays: true,
       record_mouse_moves: false,
       record_countdown_secs: 0,
-      record_append: false,
+      record_append: true,
       record_as_block: true,
       record_mode: "live",
       play_hotkey: { vk: 0x77, label: "F8", ctrl: false, alt: false, shift: false, is_mouse: false },
@@ -157,7 +157,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.4.6",
+        version: "0.5.0",
       };
     }
     return tauriInvoke<FullAppState>("get_state");
@@ -194,9 +194,9 @@ export const bridge = {
     await tauriInvoke("cancel_capture");
   },
 
-  async startMacroRecordingSession(options: MacroRecordSessionOptions): Promise<void> {
-    if (!isTauriEnv()) return;
-    await tauriInvoke("start_macro_recording_session", { options });
+  async startMacroRecordingSession(options: MacroRecordSessionOptions): Promise<TelemetrySnapshot> {
+    if (!isTauriEnv()) return createDefaultTelemetry();
+    return tauriInvoke<TelemetrySnapshot>("start_macro_recording_session", { options });
   },
 
   async cancelMacroCountdown(): Promise<void> {

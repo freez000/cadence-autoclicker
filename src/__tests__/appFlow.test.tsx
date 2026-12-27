@@ -27,7 +27,7 @@ async function renderMainReady() {
   const getStateSpy = vi.spyOn(bridge, "getState").mockResolvedValue({
     store: createDefaultStore(),
     telemetry: createDefaultTelemetry(),
-    version: "0.5.0",
+    version: "0.5.1",
   });
   vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
   const utils = render(<App />);
@@ -35,11 +35,11 @@ async function renderMainReady() {
   await act(async () => {
     await Promise.resolve();
   });
-  await waitFor(() => expect(screen.getByText("v0.5.0")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("v0.5.1")).toBeInTheDocument());
   return utils;
 }
 
-describe("Cadence v0.5.0 Complete Interactive Coverage", () => {
+describe("Cadence v0.5.1 Complete Interactive Coverage", () => {
   it("defaults to English UI and shows sleek 3D mouse by default", async () => {
     await renderMainReady();
     expect(screen.getByRole("button", { name: "Mouse" })).toBeInTheDocument();
@@ -238,8 +238,9 @@ describe("Cadence v0.5.0 Complete Interactive Coverage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
 
-    // Open Record sub-menu popover via split chevron button
-    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+    // Open Record sub-menu popover via single unified Record button (no split chevron)
+    expect(document.querySelector(".macro-split-chevron")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Record" }));
     const dialog = await screen.findByRole("dialog", { name: "Record" });
     expect(dialog).toBeInTheDocument();
 
@@ -358,11 +359,11 @@ describe("Cadence v0.5.0 Complete Interactive Coverage", () => {
     vi.spyOn(bridge, "getState").mockResolvedValue({
       store: baseStore,
       telemetry: { ...createDefaultTelemetry(), macro_running: true, macro_step_index: null },
-      version: "0.5.0",
+      version: "0.5.1",
     });
     vi.spyOn(bridge, "saveStore").mockImplementation(async (s) => s);
     const { container } = render(<App />);
-    await waitFor(() => expect(screen.getByText("v0.5.0")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("v0.5.1")).toBeInTheDocument());
 
     // Verify MousePath block renders compactly
     fireEvent.click(screen.getByRole("button", { name: "Macro" }));
@@ -695,7 +696,7 @@ describe("Cadence v0.5.0 Complete Interactive Coverage", () => {
         effective_mouse_cps: 15.0,
         target_window_label: "game.exe",
       },
-      version: "0.5.0",
+      version: "0.5.1",
     });
     const hud = render(<HudOverlay />);
     expect(await screen.findByText("ACTIVE")).toBeInTheDocument();
@@ -836,7 +837,7 @@ describe("Cadence v0.5.0 Complete Interactive Coverage", () => {
       resolveState?.({
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.5.0",
+        version: "0.5.1",
       });
       await Promise.resolve();
     });

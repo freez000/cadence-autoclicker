@@ -157,7 +157,7 @@ export const bridge = {
       return {
         store: createDefaultStore(),
         telemetry: createDefaultTelemetry(),
-        version: "0.5.0",
+        version: "0.5.1",
       };
     }
     return tauriInvoke<FullAppState>("get_state");

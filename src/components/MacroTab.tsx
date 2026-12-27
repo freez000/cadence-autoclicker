@@ -105,6 +105,10 @@ function formatKeyStepLabel(step: Extract<MacroStep, { type: "key_tap" }>): stri
   return parts.join("+");
 }
 
+function formatStepCount(count: number, strings: I18nStrings): string {
+  return `${count} ${count === 1 ? strings.blockStepSingular : strings.blockStepsLabel}`;
+}
+
 function stepSummary(
   step: MacroStep,
   strings: I18nStrings
@@ -116,16 +120,20 @@ function stepSummary(
   switch (step.type) {
     case "mouse_click": {
       const btn =
-        step.button === "left" ? "L-Click" : step.button === "right" ? "R-Click" : "M-Click";
+        step.button === "left"
+          ? strings.lClickLabel
+          : step.button === "right"
+          ? strings.rClickLabel
+          : strings.mClickLabel;
       return {
         title: step.click_kind === "double" ? `${btn} (2x)` : btn,
-        sub: step.x !== null && step.y !== null ? `${step.x}, ${step.y}` : "Cursor",
+        sub: step.x !== null && step.y !== null ? `${step.x}, ${step.y}` : strings.cursorMode,
         kind: "mouse",
       };
     }
     case "mouse_move":
       return {
-        title: "Move",
+        title: strings.moveLabel,
         sub: `${step.x}, ${step.y}`,
         kind: "mouse",
       };
@@ -143,7 +151,7 @@ function stepSummary(
     case "group":
       return {
         title: step.name,
-        sub: `${step.steps.length} ${strings.blockStepsLabel}`,
+        sub: formatStepCount(step.steps.length, strings),
         kind: "group",
       };
     case "key_tap":
@@ -157,7 +165,7 @@ function stepSummary(
     case "key_up":
       return { title: `${step.label} up`, sub: "", kind: "key" };
     case "delay":
-      return { title: "Delay", sub: `${step.ms}ms`, kind: "delay" };
+      return { title: strings.delayLabel, sub: `${step.ms}ms`, kind: "delay" };
   }
 }
 
@@ -321,7 +329,7 @@ const MacroNodeRow = memo(function MacroNodeRow({
 
   const dragAriaLabel = depth === 0 ? `Drag step ${idx + 1}` : `Drag step ${indexPath}`;
   const isTopLevel = depth === 0;
-  const indentPx = depth > 0 ? Math.min(depth, MAX_BLOCK_DEPTH) * 20 : 0;
+  const indentPx = depth > 0 ? Math.min(depth, MAX_BLOCK_DEPTH) * 14 : 0;
 
   return (
     <div className="macro-row-wrap">
@@ -900,7 +908,13 @@ export const MacroTab = memo(function MacroTab({
     telemetry.record_countdown_secs !== null && telemetry.record_countdown_secs > 0;
   const isRecBusy = telemetry.macro_recording || isCountingDown;
 
-  // Close record popover on outside click or Escape
+  // Close record popover on outside click, Escape, or external start (e.g. F9 hotkey)
+  useEffect(() => {
+    if (isRecBusy && recMenuOpen) {
+      setRecMenuOpen(false);
+    }
+  }, [isRecBusy, recMenuOpen]);
+
   useEffect(() => {
     if (!recMenuOpen) return;
     function onDocDown(e: MouseEvent) {
@@ -1309,7 +1323,7 @@ export const MacroTab = memo(function MacroTab({
             if (valid) {
               dropLineRef.current.hidden = false;
               dropLineRef.current.style.transform = `translateY(${Math.max(0, Math.round(lineY))}px)`;
-              dropLineRef.current.style.left = `${10 + Math.min(lineDepth, MAX_BLOCK_DEPTH) * 20}px`;
+              dropLineRef.current.style.left = `${10 + Math.min(lineDepth, MAX_BLOCK_DEPTH) * 14}px`;
             } else {
               dropLineRef.current.hidden = true;
             }
@@ -1775,37 +1789,17 @@ export const MacroTab = memo(function MacroTab({
 
         <div className="row-inline">
           <div className="macro-rec-wrap" ref={recWrapRef}>
-            <div className="macro-split-rec">
-              <MonoTooltip text={strings.tipRecord} placement="bottom">
-                <button
-                  type="button"
-                  className={`btn btn-sm ${isRecBusy ? "btn-record-active" : ""}`}
-                  disabled={telemetry.macro_running && !isRecBusy}
-                  onClick={() => {
-                    if (isRecBusy) {
-                      onStopRecord();
-                      return;
-                    }
-                    launchRecording();
-                  }}
-                >
-                  <CircleDot size={13} strokeWidth={1.75} />
-                  <span>
-                    {telemetry.macro_recording
-                      ? `${strings.stopRecord} (${stopKeyLabel})`
-                      : isCountingDown
-                      ? `${strings.recordingIn} ${telemetry.record_countdown_secs}s`
-                      : strings.record}
-                  </span>
-                </button>
-              </MonoTooltip>
+            <MonoTooltip text={strings.tipRecord} placement="bottom">
               <button
                 type="button"
-                className={`btn btn-sm macro-split-chevron ${isRecBusy ? "btn-record-active" : ""}`}
-                aria-label={strings.recordOptions}
-                aria-expanded={recMenuOpen}
-                disabled={isRecBusy || telemetry.macro_running}
+                className={`btn btn-sm ${isRecBusy ? "btn-record-active" : ""}`}
+                aria-expanded={isRecBusy ? undefined : recMenuOpen}
+                disabled={telemetry.macro_running && !isRecBusy}
                 onClick={() => {
+                  if (isRecBusy) {
+                    onStopRecord();
+                    return;
+                  }
                   const next = !recMenuOpen;
                   setRecMenuOpen(next);
                   if (next) {
@@ -1816,9 +1810,16 @@ export const MacroTab = memo(function MacroTab({
                   }
                 }}
               >
-                <ChevronDown size={12} strokeWidth={2} />
+                <CircleDot size={13} strokeWidth={1.75} />
+                <span>
+                  {telemetry.macro_recording
+                    ? `${strings.stopRecord} (${stopKeyLabel})`
+                    : isCountingDown
+                    ? `${strings.recordingIn} ${telemetry.record_countdown_secs}s`
+                    : strings.record}
+                </span>
               </button>
-            </div>
+            </MonoTooltip>
 
             {recMenuOpen && (
               <div className="macro-rec-popover" role="dialog" aria-label={strings.record}>
@@ -2470,9 +2471,9 @@ export const MacroTab = memo(function MacroTab({
                   />
                 </div>
                 <div className="row">
-                  <span className="section-hint">{strings.blockStepsLabel}</span>
+                  <span className="section-hint">{strings.blockStepsTitle}</span>
                   <span className="telemetry-sub">
-                    {selectedStep.steps.length} {strings.blockStepsLabel}
+                    {formatStepCount(selectedStep.steps.length, strings)}
                   </span>
                 </div>
                 <div className="row">
@@ -2741,7 +2742,7 @@ export const MacroTab = memo(function MacroTab({
                     data-active={config.trigger_mode === mode}
                     onClick={() => onChange({ ...config, trigger_mode: mode })}
                   >
-                    {mode === "toggle" ? "Toggle" : "Hold"}
+                    {mode === "toggle" ? strings.toggleShort : strings.holdShort}
                   </button>
                 ))}
               </div>

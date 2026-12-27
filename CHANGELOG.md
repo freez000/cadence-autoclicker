@@ -4,6 +4,15 @@ All notable changes to Cadence are documented in this file.
 
 This project follows [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-27
+
+### Fixed
+- Restored the single unified `Record` button in the Macro toolbar (removing the cramped split chevron button whose SVG was squeezed to 2.4px): clicking `Record` opens the capture options popover (and stops recording/countdown when active).
+- Widened the Macro `Order` column (`114px` -> `132px`) and tightened `+ms` (`62px` -> `58px`) and `Repeat` (`74px` -> `72px`) so the 6 action buttons on group/block rows no longer overlap the `+ms` input.
+- Allowed the `#` drag-handle column to expand smoothly (`minmax(44px, auto)`) with `white-space: nowrap` and `flex-shrink: 0` on the grip icon, and reduced per-level block indentation (`20px` -> `14px`) so deeply nested rows (`01.1.1.1`) keep their 6-dot grip visible.
+- Allowed the Macro `Quick sequence` bar to wrap cleanly on narrow/scaled viewports (`820x512`) so `Expand all` / `Collapse all` stays reachable.
+- Fixed singular/plural block counts (`1 step` / `1 étape`), capitalized the Step Inspector `Steps` / `Étapes` label, shortened the French jitter label so it stays on one line, and localized macro action/trigger labels (`Clic G`, `Clic D`, `Clic M`, `Déplacer`, `Délai`, `Basculer`, `Maintenir`).
+
 ## [0.5.0] - 2026-12-27
 
 ### Added
